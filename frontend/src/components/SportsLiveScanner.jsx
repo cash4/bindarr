@@ -30,6 +30,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
 
   // Capture mode: 'single' (Front -> Flip -> Back) or 'stack' (All Fronts -> All Backs)
   const [captureMode, setCaptureMode] = useState('single');
+  const [scanSport, setScanSport] = useState('Baseball');
   const [autoAdd, setAutoAdd] = useState(true);
   const [autoScan, setAutoScan] = useState(true);
   const [scanFlash, setScanFlash] = useState(null);
@@ -74,6 +75,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   stackBacksLenRef.current = stackBacks.length;
   const autoAddRef = useRef(autoAdd);
   autoAddRef.current = autoAdd;
+  const scanSportRef = useRef(scanSport);
+  scanSportRef.current = scanSport;
 
   // Pause auto-capture while viewing the Pair Check screen
   captureBlockedRef.current = captureMode === 'stack' && stackPhase === 'pair';
@@ -229,6 +232,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             const resp = await sendJson('/api/sports/identify', 'POST', {
               frontImage: item.frontImage,
               backImage: item.backImage || undefined,
+              sport: scanSportRef.current,
             });
             data = resp.data;
             lastErr = null;
@@ -269,7 +273,10 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               quantity: 1,
               condition: 'Near Mint',
               printing: c.parallel && c.parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
-              grader: 'Raw',
+              market_value: c.market_value ?? null,
+              grader: c.grader || 'Raw',
+              grade: c.grade ?? null,
+              cert_number: c.cert_number || '',
               frontImage: item.frontImage,
               backImage: item.backImage || undefined,
             });
@@ -330,10 +337,10 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
       condition: 'Near Mint',
       printing: parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
       purchase_price: '',
-      market_value: '',
-      grader: 'Raw',
-      grade: '',
-      cert_number: '',
+      market_value: c.market_value != null ? String(c.market_value) : '',
+      grader: c.grader || 'Raw',
+      grade: c.grade != null ? String(c.grade) : '',
+      cert_number: c.cert_number || '',
       notes: c.notes || '',
       frontImage: item.frontImage,
       backImage: item.backImage || '',
@@ -433,7 +440,16 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+          <select
+            className="select-control"
+            style={{ width: 'auto', fontSize: '0.8rem', padding: '0.32rem 0.6rem' }}
+            value={scanSport}
+            onChange={(e) => setScanSport(e.target.value)}
+            aria-label={t('sports.sport')}
+          >
+            {SPORTS.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-strong)' }}>
             <input type="checkbox" checked={autoAdd} onChange={(e) => setAutoAdd(e.target.checked)} />
             <span>{t('sports.autoAddHigh')}</span>

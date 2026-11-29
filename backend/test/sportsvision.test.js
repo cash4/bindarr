@@ -236,10 +236,108 @@ async function main() {
     const updatedCard = await db.get(`SELECT image_url FROM card_cache WHERE id = ?`, [linked.card_id]);
     assert.ok(updatedCard.image_url.startsWith('/api/card-art/'));
 
+    // 6. CardSight AI primary (high confidence + pricing + slab) — skips Gemini.
+    process.env.CARDSIGHT_API_KEY = 'cs-test-key';
+    let calls = [];
+    sportsRouter._setFetch(async (url, opts) => {
+      calls.push({ url, headers: opts.headers });
+      if (url.includes('api.cardsight.ai')) {
+        assert.strictEqual(opts.headers['X-API-Key'], 'cs-test-key');
+        assert.ok(url.endsWith('/v1/identify/card/football'), 'sport segment appended');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            detections: [{
+              confidence: 'High',
+              card: {
+                id: 'cs-card-99',
+                name: 'Patrick Mahomes',
+                number: '15',
+                year: 2023,
+                releaseName: '2023 Panini Prizm Football',
+                manufacturer: 'Panini',
+                parallelName: 'Silver Prizm',
+                team: 'Kansas City Chiefs',
+              },
+              prices: { market: 42.5 },
+              slab: { company: 'PSA', grade: 10, certNumber: '88887777' },
+            }],
+          }),
+        };
+      }
+      throw new Error(`Unexpected fallback call to ${url}`);
+    });
+    r = await fetch(`${base}/identify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ frontImage: TINY_PNG, sport: 'Football' }),
+    });
+    assert.strictEqual(r.status, 200);
+    const csRes = await r.json();
+    assert.strictEqual(csRes.provider, 'cardsight');
+    assert.strictEqual(csRes.fallback_used, false);
+    assert.strictEqual(csRes.card.player, 'Patrick Mahomes');
+    assert.strictEqual(csRes.card.market_value, 42.5);
+    assert.strictEqual(csRes.card.grader, 'PSA');
+    assert.strictEqual(csRes.card.grade, 10);
+    assert.strictEqual(calls.length, 1);
+
+    // 7. CardSight low confidence -> automatically falls back to Gemini.
+    calls = [];
+    sportsRouter._setFetch(async (url) => {
+      calls.push(url);
+      if (url.includes('api.cardsight.ai')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            detections: [{ confidence: 'Low', card: { name: 'Unknown' } }],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  sport: 'Football',
+                  player: 'Josh Allen',
+                  year: '2018',
+                  brand: 'Panini',
+                  set_name: '2018 Panini Prizm Football',
+                  number: '205',
+                  is_rookie: true,
+                  confidence: 'high',
+                }),
+              }],
+            },
+          }],
+        }),
+      };
+    });
+    r = await fetch(`${base}/identify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ frontImage: TINY_PNG, backImage: TINY_PNG, sport: 'Football' }),
+    });
+    assert.strictEqual(r.status, 200);
+    const fbRes = await r.json();
+    assert.strictEqual(fbRes.provider, 'gemini');
+    assert.strictEqual(fbRes.fallback_used, true);
+    assert.strictEqual(fbRes.card.player, 'Josh Allen');
+    assert.strictEqual(calls.length, 2, 'tried CardSight then fell back to Gemini');
+
     console.log('sportsvision.test.js: all assertions passed');
   } finally {
     sportsRouter._setFetch(null);
     delete process.env.GEMINI_API_KEY;
+    delete process.env.CARDSIGHT_API_KEY;
     await new Promise(resolve => server.close(resolve));
     await new Promise(resolve => { try { db.dbConnection.close(() => resolve()); } catch { resolve(); } });
     fs.rmSync(tmpDir, { recursive: true, force: true });

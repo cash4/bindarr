@@ -211,6 +211,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
       const { data } = await sendJson('/api/sports/identify', 'POST', {
         frontImage,
         backImage: backImage || undefined,
+        sport: form.sport,
       });
       const c = data?.card || {};
       const parallel = c.parallel || 'Base';
@@ -229,6 +230,10 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         is_auto: Boolean(c.is_auto),
         is_relic: Boolean(c.is_relic),
         printing: parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
+        market_value: c.market_value != null ? String(c.market_value) : prev.market_value,
+        grader: c.grader || prev.grader,
+        grade: c.grade != null ? String(c.grade) : prev.grade,
+        cert_number: c.cert_number || prev.cert_number,
         notes: c.notes || '',
       }));
       setConfidence(c.confidence || 'medium');
@@ -515,9 +520,13 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
             <Sparkles size={16} />
             <span>{identifying ? t('sports.identifying') : t('sports.identifyBtn')}</span>
           </button>
-          {status?.configured && status?.model && (
+          {status?.configured && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-              {t('sports.modelLabel', { model: status.model })}
+              {status.cardsight && status.gemini
+                ? t('sports.providerCardsightWithFallback', { model: status.model })
+                : status.cardsight
+                  ? t('sports.providerCardsightOnly')
+                  : t('sports.modelLabel', { model: status.model })}
             </span>
           )}
         </div>

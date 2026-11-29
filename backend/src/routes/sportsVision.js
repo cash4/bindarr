@@ -17,6 +17,14 @@ const { CONDITIONS, PRINTINGS, GRADERS } = require('./collection/shared');
 const router = express.Router();
 
 const DEFAULT_MODEL = 'gemini-3.8-flash';
+const CARDSIGHT_DEFAULT_BASE = 'https://api.cardsight.ai';
+const CARDSIGHT_SEGMENTS = {
+  baseball: 'baseball',
+  basketball: 'basketball',
+  football: 'football',
+  hockey: 'hockey',
+  soccer: 'soccer',
+};
 const VALID_SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
 const DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
 
@@ -120,30 +128,107 @@ const VISION_PROMPT = [
   '}',
 ].join('\n');
 
-router.get('/status', (req, res) => {
-  const model = cleanText(process.env.GEMINI_VISION_MODEL, 80) || DEFAULT_MODEL;
-  res.json({ configured: !!cleanText(process.env.GEMINI_API_KEY, 200), model });
-});
+function normalizeCardsightConfidence(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw >= 0.85) return 'high';
+    if (raw >= 0.55) return 'medium';
+    return 'low';
+  }
+  const s = cleanText(raw, 16).toLowerCase();
+  if (['high', 'medium', 'low'].includes(s)) return s;
+  return 'low';
+}
 
-router.post('/identify', async (req, res) => {
-  const apiKey = cleanText(process.env.GEMINI_API_KEY, 200);
-  if (!apiKey) {
-    return res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured on the server.',
-      code: 'GEMINI_NOT_CONFIGURED',
+function normalizeCardsightDetection(det, requestedSport) {
+  const card = det?.card && typeof det.card === 'object' ? det.card : {};
+  const setObj = card.set && typeof card.set === 'object' ? card.set : {};
+  const slab = det?.slab && typeof det.slab === 'object' ? det.slab : null;
+  const prices = det?.prices && typeof det.prices === 'object' ? det.prices : (card.prices && typeof card.prices === 'object' ? card.prices : null);
+
+  const sportRaw = cleanText(card.segment || card.sport || requestedSport, 40);
+  const sport = VALID_SPORTS.find(s => s.toLowerCase() === sportRaw.toLowerCase()) || 'Baseball';
+  const year = cleanText(card.year ?? setObj.year ?? card.releaseYear, 10).replace(/[^0-9-]/g, '');
+  const brand = cleanText(card.manufacturer || card.brand || setObj.manufacturer, 80);
+  const releaseOrSet = cleanText(card.releaseName || card.setName || setObj.name, 140);
+  const setName = releaseOrSet || [year, brand, sport !== 'Other' ? sport : ''].filter(Boolean).join(' ');
+  const parallel = cleanText(card.parallelName || (typeof card.parallel === 'string' ? card.parallel : card.parallel?.name), 80) || 'Base';
+  const rarityText = cleanText(card.rarity || '', 80);
+  const attributes = Array.isArray(card.attributes) ? card.attributes.map(a => String(a).toLowerCase()) : [];
+  const isRookie = Boolean(card.isRookie || card.rookie || /rookie|\brc\b/i.test(rarityText) || attributes.some(a => a.includes('rookie') || a === 'rc'));
+  const isAuto = Boolean(card.isAuto || card.autograph || /auto/i.test(rarityText) || /auto/i.test(parallel) || attributes.some(a => a.includes('auto')));
+  const isRelic = Boolean(card.isRelic || card.memorabilia || /relic|patch|jersey|mem/i.test(rarityText) || attributes.some(a => /relic|patch|mem/.test(a)));
+
+  const rawMarket = prices?.market ?? prices?.average ?? prices?.median ?? prices?.raw ?? null;
+  const marketValue = rawMarket != null && Number.isFinite(Number(rawMarket)) && Number(rawMarket) >= 0 ? Number(rawMarket) : null;
+
+  const slabCompanyRaw = cleanText(slab?.company || slab?.grader || '', 16).toUpperCase();
+  const grader = GRADERS.includes(slabCompanyRaw) ? slabCompanyRaw : 'Raw';
+  const rawGrade = slab?.grade != null ? Number(slab.grade) : NaN;
+  const grade = grader !== 'Raw' && Number.isFinite(rawGrade) && rawGrade >= 1 && rawGrade <= 10 ? rawGrade : null;
+  const certNumber = grader !== 'Raw' ? cleanText(slab?.certNumber || slab?.cert_number || '', 64) : '';
+
+  return {
+    sport,
+    player: cleanText(card.name || card.player || card.playerName, 120),
+    year,
+    brand,
+    set_name: setName,
+    number: cleanText(card.number || card.cardNumber, 40).replace(/^#/, ''),
+    team: cleanText(card.team || card.teamName, 80),
+    parallel,
+    serial_number: cleanText(card.serialNumber || card.serial_number || card.numberedTo, 32),
+    is_rookie: isRookie,
+    is_auto: isAuto,
+    is_relic: isRelic,
+    notes: cleanText(card.notes || '', 300),
+    confidence: normalizeCardsightConfidence(det?.confidence),
+    front_back_match: true,
+    mismatch_reason: '',
+    cardsight_id: cleanText(card.id, 80) || null,
+    market_value: marketValue,
+    grader,
+    grade,
+    cert_number: certNumber,
+  };
+}
+
+async function identifyWithCardSight({ front, sport, apiKey }) {
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+  const segKey = cleanText(sport, 40).toLowerCase();
+  const segment = CARDSIGHT_SEGMENTS[segKey] || '';
+  const url = segment
+    ? `${baseUrl}/v1/identify/card/${encodeURIComponent(segment)}`
+    : `${baseUrl}/v1/identify/card`;
+
+  const formData = new FormData();
+  const ext = front.mimeType === 'image/png' ? 'png' : (front.mimeType === 'image/webp' ? 'webp' : 'jpg');
+  formData.append('image', new Blob([front.buffer], { type: front.mimeType }), `card.${ext}`);
+
+  try {
+    const upstream = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'X-API-Key': apiKey },
+      body: formData,
+      signal: AbortSignal.timeout(20000),
     });
+    if (!upstream.ok) {
+      const errBody = await upstream.json().catch(() => ({}));
+      const detail = cleanText(errBody?.error?.message || errBody?.message || `HTTP ${upstream.status}`, 200);
+      return { ok: false, status: upstream.status, reason: `CardSight error (${detail})` };
+    }
+    const payload = await upstream.json();
+    const detections = Array.isArray(payload?.detections) ? payload.detections : [];
+    if (!detections.length) {
+      return { ok: false, status: 200, reason: 'CardSight found no matching card' };
+    }
+    const card = normalizeCardsightDetection(detections[0], sport);
+    return { ok: true, status: 200, card };
+  } catch (err) {
+    return { ok: false, status: 502, reason: `CardSight unreachable (${cleanText(err.message, 120)})` };
   }
+}
 
-  const front = parseDataUrl(req.body?.frontImage);
-  if (!front) {
-    return res.status(400).json({ error: 'A valid front card image (JPEG, PNG, or WebP) is required.' });
-  }
-  const back = req.body?.backImage ? parseDataUrl(req.body.backImage) : null;
-  if (req.body?.backImage && !back) {
-    return res.status(400).json({ error: 'Back card image must be a valid JPEG, PNG, or WebP.' });
-  }
-
-  const model = cleanText(process.env.GEMINI_VISION_MODEL, 80) || DEFAULT_MODEL;
+async function identifyWithGemini({ front, back, apiKey, model }) {
   const parts = [
     { text: VISION_PROMPT },
     { inline_data: { mime_type: front.mimeType, data: front.base64 } },
@@ -151,7 +236,6 @@ router.post('/identify', async (req, res) => {
   if (back) {
     parts.push({ inline_data: { mime_type: back.mimeType, data: back.base64 } });
   }
-
   try {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const upstream = await fetchImpl(url, {
@@ -170,22 +254,116 @@ router.post('/identify', async (req, res) => {
     if (!upstream.ok) {
       const errBody = await upstream.json().catch(() => ({}));
       const detail = cleanText(errBody?.error?.message || `HTTP ${upstream.status}`, 200);
-      const status = upstream.status === 429 ? 429 : 502;
-      return res.status(status).json({ error: `Gemini Vision request failed: ${detail}` });
+      return { ok: false, status: upstream.status === 429 ? 429 : 502, error: `Gemini Vision request failed: ${detail}` };
     }
 
     const payload = await upstream.json();
     const text = payload?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
     const parsed = extractJsonObject(text);
     if (!parsed) {
-      return res.status(502).json({ error: 'Gemini returned an unreadable response. Try a clearer photo.' });
+      return { ok: false, status: 502, error: 'Gemini returned an unreadable response. Try a clearer photo.' };
     }
 
-    res.json({ model, card: normalizeVisionCard(parsed, !!back) });
+    return { ok: true, status: 200, card: normalizeVisionCard(parsed, !!back) };
   } catch (err) {
     console.error('Sports Vision identify failed:', err.message);
-    res.status(502).json({ error: 'Could not reach Gemini Vision API. Try again shortly.' });
+    return { ok: false, status: 502, error: 'Could not reach Gemini Vision API. Try again shortly.' };
   }
+}
+
+router.get('/status', (req, res) => {
+  const cardsight = !!cleanText(process.env.CARDSIGHT_API_KEY, 200);
+  const gemini = !!cleanText(process.env.GEMINI_API_KEY, 200);
+  const model = cleanText(process.env.GEMINI_VISION_MODEL, 80) || DEFAULT_MODEL;
+  const provider = cardsight ? 'cardsight' : (gemini ? 'gemini' : null);
+  res.json({
+    configured: cardsight || gemini,
+    cardsight,
+    gemini,
+    provider,
+    model,
+  });
+});
+
+router.post('/identify', async (req, res) => {
+  const cardsightKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
+  const geminiKey = cleanText(process.env.GEMINI_API_KEY, 200);
+  if (!cardsightKey && !geminiKey) {
+    return res.status(503).json({
+      error: 'Neither CARDSIGHT_API_KEY nor GEMINI_API_KEY is configured on the server.',
+      code: 'SPORTS_AI_NOT_CONFIGURED',
+    });
+  }
+
+  const front = parseDataUrl(req.body?.frontImage);
+  if (!front) {
+    return res.status(400).json({ error: 'A valid front card image (JPEG, PNG, or WebP) is required.' });
+  }
+  const back = req.body?.backImage ? parseDataUrl(req.body.backImage) : null;
+  if (req.body?.backImage && !back) {
+    return res.status(400).json({ error: 'Back card image must be a valid JPEG, PNG, or WebP.' });
+  }
+
+  const requestedSport = cleanText(req.body?.sport, 40);
+  const preferredProvider = cleanText(req.body?.provider, 20).toLowerCase();
+  const model = cleanText(process.env.GEMINI_VISION_MODEL, 80) || DEFAULT_MODEL;
+
+  // 1. Default to CardSight AI when configured (unless caller explicitly requested Gemini).
+  let csResult = null;
+  let fallbackReason = '';
+  if (cardsightKey && preferredProvider !== 'gemini') {
+    csResult = await identifyWithCardSight({ front, sport: requestedSport, apiKey: cardsightKey });
+    const acceptable = csResult.ok
+      && !!csResult.card.player
+      && (csResult.card.confidence === 'high' || (!geminiKey && csResult.card.confidence === 'medium'));
+    if (acceptable) {
+      return res.json({
+        provider: 'cardsight',
+        model: 'cardsight',
+        fallback_used: false,
+        card: csResult.card,
+      });
+    }
+    fallbackReason = csResult.ok
+      ? `CardSight returned ${csResult.card.confidence} confidence${csResult.card.player ? '' : ' (no player name)'}`
+      : csResult.reason;
+  }
+
+  // 2. Fallback to Gemini Vision if CardSight wasn't configured or returned unacceptable info.
+  if (geminiKey) {
+    const gemResult = await identifyWithGemini({ front, back, apiKey: geminiKey, model });
+    if (gemResult.ok) {
+      return res.json({
+        provider: 'gemini',
+        model,
+        fallback_used: !!csResult,
+        fallback_reason: fallbackReason || undefined,
+        card: gemResult.card,
+      });
+    }
+    // If Gemini failed but CardSight at least returned a partial card, return that instead of erroring.
+    if (csResult?.ok && csResult.card?.player) {
+      return res.json({
+        provider: 'cardsight',
+        model: 'cardsight',
+        fallback_used: false,
+        card: csResult.card,
+      });
+    }
+    return res.status(gemResult.status).json({ error: gemResult.error });
+  }
+
+  // Only CardSight is configured and it returned a low-confidence result or error.
+  if (csResult?.ok) {
+    return res.json({
+      provider: 'cardsight',
+      model: 'cardsight',
+      fallback_used: false,
+      card: csResult.card,
+    });
+  }
+  const status = csResult?.status === 429 ? 429 : 502;
+  return res.status(status).json({ error: csResult?.reason || 'CardSight identification failed.' });
 });
 
 router.post('/cards', async (req, res) => {
