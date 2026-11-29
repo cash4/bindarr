@@ -1,0 +1,625 @@
+import { useState, useEffect, useRef } from 'react';
+import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info } from 'lucide-react';
+import { useT } from '../utils/i18n';
+import { fetchJson, sendJson, isAbortError } from '../utils/request';
+import { isGameEnabled } from '../utils/games';
+
+const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
+const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
+const PRINTINGS = ['Normal', 'Holofoil', 'Reverse Holofoil', 'Foil', 'Etched Foil'];
+const GRADERS = ['Raw', 'PSA', 'BGS', 'CGC', 'SGC', 'TAG'];
+
+const MAX_IMAGE_DIM = 1400;
+
+const EMPTY_FORM = {
+  sport: 'Baseball',
+  player: '',
+  year: '',
+  brand: '',
+  set_name: '',
+  number: '',
+  team: '',
+  parallel: 'Base',
+  serial_number: '',
+  is_rookie: false,
+  is_auto: false,
+  is_relic: false,
+  quantity: 1,
+  condition: 'Near Mint',
+  printing: 'Normal',
+  purchase_price: '',
+  market_value: '',
+  grader: 'Raw',
+  grade: '',
+  cert_number: '',
+  notes: '',
+};
+
+// Downscale camera/gallery photos client-side so 12MP phone shots upload fast
+// and stay well under Express's JSON body limit while keeping fine text sharp.
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(img.width, img.height, 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.88));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function PhotoSlot({ label, hint, image, onPick, onClear, disabled }) {
+  const { t } = useT();
+  const cameraRef = useRef(null);
+  const fileRef = useRef(null);
+
+  const handleChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await onPick(file);
+  };
+
+  return (
+    <div style={{
+      flex: '1 1 220px',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '0.5rem',
+      padding: '0.75rem',
+      borderRadius: '10px',
+      border: '1px dashed var(--border-subtle)',
+      background: 'var(--bg-secondary)',
+    }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+        <span style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-strong)' }}>{label}</span>
+        {image && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ padding: '0.2rem 0.45rem', fontSize: '0.75rem' }}
+            onClick={onClear}
+            disabled={disabled}
+            aria-label={t('sports.clearPhoto')}
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+
+      {image ? (
+        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '170px', background: 'var(--bg-primary)', borderRadius: '8px', overflow: 'hidden' }}>
+          <img src={image} alt={label} style={{ maxHeight: '220px', maxWidth: '100%', objectFit: 'contain' }} />
+        </div>
+      ) : (
+        <div style={{
+          minHeight: '170px',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '0.5rem',
+          color: 'var(--text-secondary)',
+          fontSize: '0.8rem',
+          textAlign: 'center',
+          padding: '0.5rem',
+        }}>
+          <Camera size={28} style={{ opacity: 0.6 }} />
+          <span>{hint}</span>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ flex: 1, fontSize: '0.8rem', padding: '0.4rem 0.6rem' }}
+          onClick={() => cameraRef.current?.click()}
+          disabled={disabled}
+        >
+          <Camera size={14} />
+          <span>{t('sports.takePhoto')}</span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ flex: 1, fontSize: '0.8rem', padding: '0.4rem 0.6rem' }}
+          onClick={() => fileRef.current?.click()}
+          disabled={disabled}
+        >
+          <Upload size={14} />
+          <span>{t('sports.uploadPhoto')}</span>
+        </button>
+        <input ref={cameraRef} type="file" accept="image/*" capture="environment" onChange={handleChange} style={{ display: 'none' }} />
+        <input ref={fileRef} type="file" accept="image/*" onChange={handleChange} style={{ display: 'none' }} />
+      </div>
+    </div>
+  );
+}
+
+export default function SportsScanner({ onAddSuccess, showToast }) {
+  const { t } = useT();
+  const [status, setStatus] = useState(null);
+  const [frontImage, setFrontImage] = useState('');
+  const [backImage, setBackImage] = useState('');
+  const [identifying, setIdentifying] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confidence, setConfidence] = useState(null);
+  const [error, setError] = useState('');
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [recent, setRecent] = useState([]);
+
+  const sportsEnabled = isGameEnabled('sports');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchJson('/api/sports/status', { signal: controller.signal })
+      .then(({ data }) => setStatus(data))
+      .catch((err) => {
+        if (!isAbortError(err)) setStatus({ configured: false, model: '' });
+      });
+    return () => controller.abort();
+  }, []);
+
+  const setField = (key, value) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handlePickPhoto = async (side, file) => {
+    setError('');
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      if (side === 'front') setFrontImage(dataUrl);
+      else setBackImage(dataUrl);
+    } catch {
+      setError(t('sports.errReadPhoto'));
+    }
+  };
+
+  const handleIdentify = async () => {
+    if (!frontImage) return;
+    setIdentifying(true);
+    setError('');
+    setConfidence(null);
+    try {
+      const { data } = await sendJson('/api/sports/identify', 'POST', {
+        frontImage,
+        backImage: backImage || undefined,
+      });
+      const c = data?.card || {};
+      const parallel = c.parallel || 'Base';
+      setForm((prev) => ({
+        ...prev,
+        sport: SPORTS.includes(c.sport) ? c.sport : prev.sport,
+        player: c.player || prev.player,
+        year: c.year || '',
+        brand: c.brand || '',
+        set_name: c.set_name || '',
+        number: c.number || '',
+        team: c.team || '',
+        parallel,
+        serial_number: c.serial_number || '',
+        is_rookie: Boolean(c.is_rookie),
+        is_auto: Boolean(c.is_auto),
+        is_relic: Boolean(c.is_relic),
+        printing: parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
+        notes: c.notes || '',
+      }));
+      setConfidence(c.confidence || 'medium');
+      showToast && showToast(t('sports.identifiedToast', { player: c.player || t('sports.unknownPlayer') }));
+    } catch (err) {
+      setError(err.message || t('sports.errIdentify'));
+    } finally {
+      setIdentifying(false);
+    }
+  };
+
+  const resetForm = () => {
+    setFrontImage('');
+    setBackImage('');
+    setConfidence(null);
+    setError('');
+    setForm((prev) => ({ ...EMPTY_FORM, sport: prev.sport }));
+  };
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    if (!form.player.trim()) {
+      setError(t('sports.errPlayerRequired'));
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const { data } = await sendJson('/api/sports/cards', 'POST', {
+        ...form,
+        quantity: Number(form.quantity) || 1,
+        purchase_price: form.purchase_price === '' ? 0 : Number(form.purchase_price),
+        market_value: form.market_value === '' ? null : Number(form.market_value),
+        grade: form.grader !== 'Raw' && form.grade !== '' ? Number(form.grade) : null,
+        frontImage: frontImage || undefined,
+        backImage: backImage || undefined,
+      });
+      showToast && showToast(t('sports.addedToast', { name: data?.card?.name || form.player }));
+      setRecent((prev) => [data.card, ...prev].slice(0, 8));
+      onAddSuccess && onAddSuccess();
+      resetForm();
+    } catch (err) {
+      setError(err.message || t('sports.errSave'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const fieldLabelStyle = { display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' };
+  const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' };
+
+  return (
+    <div style={{ maxWidth: '860px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      {!sportsEnabled && (
+        <div className="glass-panel" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+          <Info size={16} style={{ color: 'var(--accent-yellow)', flexShrink: 0 }} />
+          <span>{t('sports.enableGameHint')}</span>
+        </div>
+      )}
+
+      {status && !status.configured && (
+        <div className="glass-panel" style={{ padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+          <Sparkles size={16} style={{ color: 'var(--accent-yellow)', flexShrink: 0 }} />
+          <span>{t('sports.geminiNotConfigured')}</span>
+        </div>
+      )}
+
+      <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.photosTitle')}</h3>
+            <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{t('sports.photosSubtitle')}</p>
+          </div>
+          {confidence && (
+            <span style={{
+              fontSize: '0.75rem',
+              padding: '0.2rem 0.55rem',
+              borderRadius: '999px',
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-subtle)',
+              color: 'var(--text-strong)',
+            }}>
+              {t('sports.confidence', { level: confidence })}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <PhotoSlot
+            label={t('sports.frontPhoto')}
+            hint={t('sports.frontHint')}
+            image={frontImage}
+            onPick={(file) => handlePickPhoto('front', file)}
+            onClear={() => setFrontImage('')}
+            disabled={identifying || saving}
+          />
+          <PhotoSlot
+            label={t('sports.backPhoto')}
+            hint={t('sports.backHint')}
+            image={backImage}
+            onPick={(file) => handlePickPhoto('back', file)}
+            onClear={() => setBackImage('')}
+            disabled={identifying || saving}
+          />
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleIdentify}
+            disabled={!frontImage || identifying || saving || !status?.configured}
+          >
+            <Sparkles size={16} />
+            <span>{identifying ? t('sports.identifying') : t('sports.identifyBtn')}</span>
+          </button>
+          {status?.configured && status?.model && (
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+              {t('sports.modelLabel', { model: status.model })}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <form className="glass-panel" onSubmit={handleSave} style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+        <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.detailsTitle')}</h3>
+
+        {error && (
+          <div style={{
+            padding: '0.65rem 0.85rem',
+            borderRadius: '8px',
+            background: 'rgba(239, 68, 68, 0.12)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            color: 'var(--text-strong)',
+            fontSize: '0.85rem',
+          }}>
+            {error}
+          </div>
+        )}
+
+        <div style={gridStyle}>
+          <div style={{ gridColumn: 'span 2' }}>
+            <label style={fieldLabelStyle} htmlFor="sports-player">{t('sports.player')}</label>
+            <input
+              id="sports-player"
+              className="input-control"
+              type="text"
+              required
+              placeholder={t('sports.playerPlaceholder')}
+              value={form.player}
+              onChange={(e) => setField('player', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-sport">{t('sports.sport')}</label>
+            <select
+              id="sports-sport"
+              className="select-control"
+              value={form.sport}
+              onChange={(e) => setField('sport', e.target.value)}
+            >
+              {SPORTS.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-year">{t('sports.year')}</label>
+            <input
+              id="sports-year"
+              className="input-control"
+              type="text"
+              placeholder="2024"
+              value={form.year}
+              onChange={(e) => setField('year', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-brand">{t('sports.brand')}</label>
+            <input
+              id="sports-brand"
+              className="input-control"
+              type="text"
+              placeholder="Topps, Panini..."
+              value={form.brand}
+              onChange={(e) => setField('brand', e.target.value)}
+            />
+          </div>
+          <div style={{ gridColumn: 'span 2' }}>
+            <label style={fieldLabelStyle} htmlFor="sports-set">{t('sports.setName')}</label>
+            <input
+              id="sports-set"
+              className="input-control"
+              type="text"
+              placeholder="2024 Topps Chrome"
+              value={form.set_name}
+              onChange={(e) => setField('set_name', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-number">{t('sports.cardNumber')}</label>
+            <input
+              id="sports-number"
+              className="input-control"
+              type="text"
+              placeholder="17"
+              value={form.number}
+              onChange={(e) => setField('number', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-team">{t('sports.team')}</label>
+            <input
+              id="sports-team"
+              className="input-control"
+              type="text"
+              placeholder="Los Angeles Dodgers"
+              value={form.team}
+              onChange={(e) => setField('team', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-parallel">{t('sports.parallel')}</label>
+            <input
+              id="sports-parallel"
+              className="input-control"
+              type="text"
+              placeholder="Base, Refractor..."
+              value={form.parallel}
+              onChange={(e) => setField('parallel', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-serial">{t('sports.serialNumber')}</label>
+            <input
+              id="sports-serial"
+              className="input-control"
+              type="text"
+              placeholder="42/99"
+              value={form.serial_number}
+              onChange={(e) => setField('serial_number', e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', fontSize: '0.85rem', color: 'var(--text-strong)' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+            <input type="checkbox" checked={form.is_rookie} onChange={(e) => setField('is_rookie', e.target.checked)} />
+            <span>{t('sports.rookie')}</span>
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+            <input type="checkbox" checked={form.is_auto} onChange={(e) => setField('is_auto', e.target.checked)} />
+            <span>{t('sports.auto')}</span>
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+            <input type="checkbox" checked={form.is_relic} onChange={(e) => setField('is_relic', e.target.checked)} />
+            <span>{t('sports.relic')}</span>
+          </label>
+        </div>
+
+        <div style={gridStyle}>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-qty">{t('sports.quantity')}</label>
+            <input
+              id="sports-qty"
+              className="input-control"
+              type="number"
+              min="1"
+              max="999"
+              value={form.quantity}
+              onChange={(e) => setField('quantity', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-condition">{t('sports.condition')}</label>
+            <select
+              id="sports-condition"
+              className="select-control"
+              value={form.condition}
+              onChange={(e) => setField('condition', e.target.value)}
+            >
+              {CONDITIONS.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-printing">{t('sports.printing')}</label>
+            <select
+              id="sports-printing"
+              className="select-control"
+              value={form.printing}
+              onChange={(e) => setField('printing', e.target.value)}
+            >
+              {PRINTINGS.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-paid">{t('sports.purchasePrice')}</label>
+            <input
+              id="sports-paid"
+              className="input-control"
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="0.00"
+              value={form.purchase_price}
+              onChange={(e) => setField('purchase_price', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-value">{t('sports.marketValue')}</label>
+            <input
+              id="sports-value"
+              className="input-control"
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="0.00"
+              value={form.market_value}
+              onChange={(e) => setField('market_value', e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-grader">{t('sports.grader')}</label>
+            <select
+              id="sports-grader"
+              className="select-control"
+              value={form.grader}
+              onChange={(e) => setField('grader', e.target.value)}
+            >
+              {GRADERS.map((g) => <option key={g} value={g}>{g}</option>)}
+            </select>
+          </div>
+          {form.grader !== 'Raw' && (
+            <>
+              <div>
+                <label style={fieldLabelStyle} htmlFor="sports-grade">{t('sports.grade')}</label>
+                <input
+                  id="sports-grade"
+                  className="input-control"
+                  type="number"
+                  min="1"
+                  max="10"
+                  step="0.5"
+                  placeholder="10"
+                  value={form.grade}
+                  onChange={(e) => setField('grade', e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle} htmlFor="sports-cert">{t('sports.certNumber')}</label>
+                <input
+                  id="sports-cert"
+                  className="input-control"
+                  type="text"
+                  placeholder="12345678"
+                  value={form.cert_number}
+                  onChange={(e) => setField('cert_number', e.target.value)}
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        <div>
+          <label style={fieldLabelStyle} htmlFor="sports-notes">{t('sports.notes')}</label>
+          <input
+            id="sports-notes"
+            className="input-control"
+            type="text"
+            placeholder={t('sports.notesPlaceholder')}
+            value={form.notes}
+            onChange={(e) => setField('notes', e.target.value)}
+          />
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-secondary" onClick={resetForm} disabled={saving || identifying}>
+            <RotateCcw size={15} />
+            <span>{t('sports.reset')}</span>
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving || identifying}>
+            <Plus size={16} />
+            <span>{saving ? t('sports.saving') : t('sports.addBtn')}</span>
+          </button>
+        </div>
+      </form>
+
+      {recent.length > 0 && (
+        <div className="glass-panel" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-strong)' }}>
+            <CheckCircle2 size={15} style={{ color: '#22c55e' }} />
+            <span>{t('sports.recentTitle')}</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+            {recent.map((c) => (
+              <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                {c.image_url && (
+                  <img src={c.image_url} alt={c.name} style={{ width: '28px', height: '38px', objectFit: 'cover', borderRadius: '4px' }} />
+                )}
+                <span style={{ color: 'var(--text-strong)', fontWeight: 500 }}>{c.name}</span>
+                <span>{c.set_name}{c.number ? ` #${c.number}` : ''}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

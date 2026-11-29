@@ -25,6 +25,7 @@ const THEMES = {
   mtg: { glow: '#a855f7', ring: '#cbd5e1' },
   lorcana: { glow: '#eab308', ring: '#f59e0b' },
   riftbound: { glow: '#38bdf8', ring: '#e2c27a' },
+  sports: { glow: '#22c55e', ring: '#fbbf24' },
   default: { glow: '#ff4747', ring: '#cbd5e1' },
 };
 
@@ -137,6 +138,7 @@ const BACKS = {
   mtg: toDataUri(svg('mtg')),
   lorcana: toDataUri(svg('lorcana')),
   riftbound: toDataUri(svg('riftbound')),
+  sports: toDataUri(svg('sports')),
   default: toDataUri(svg('default')),
 };
 

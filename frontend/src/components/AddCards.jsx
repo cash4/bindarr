@@ -1,8 +1,9 @@
 import { memo, useState, useEffect, lazy, Suspense } from 'react';
-import { Camera, Search, Award, Plus, ArrowLeftRight, Upload, PackageOpen } from 'lucide-react';
+import { Camera, Search, Award, Trophy, Plus, ArrowLeftRight, Upload, PackageOpen } from 'lucide-react';
 import CameraScanner from './CameraScanner';
 import CardSearch from './CardSearch';
 import SlabLookup from './SlabLookup';
+import SportsScanner from './SportsScanner';
 import { useT } from '../utils/i18n';
 import { isDeviceMode } from '../apiBase';
 import { lazyWithReload } from '../utils/lazyWithReload';
@@ -136,7 +137,7 @@ function AddCards({
       {section === 'add' ? (
         <>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', gap: '1rem', position: 'relative' }}>
-            <div className="sub-nav-tabs" role="group" aria-label={t('addCards.methodsLabel')} style={{ width: '100%', maxWidth: '400px', margin: 0 }}>
+            <div className="sub-nav-tabs" role="group" aria-label={t('addCards.methodsLabel')} style={{ width: '100%', maxWidth: '520px', margin: 0 }}>
               <button
                 type="button"
                 aria-pressed={mode === 'scan'}
@@ -167,6 +168,17 @@ function AddCards({
                 <Award size={18} />
                 <span>{t('addCards.slab')}</span>
               </button>
+              {!deviceMode && (
+                <button
+                  type="button"
+                  aria-pressed={mode === 'sports'}
+                  className={`sub-nav-tab ${mode === 'sports' ? 'active' : ''}`}
+                  onClick={() => setMode('sports')}
+                >
+                  <Trophy size={18} />
+                  <span>{t('addCards.sports')}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -184,6 +196,7 @@ function AddCards({
             ))}
             {mode === 'search' && <CardSearch onAddSuccess={onAddSuccess} onDataChanged={onDataChanged} showToast={showToast} setActiveTab={setActiveTab} />}
             {mode === 'slab' && <SlabLookup onAddSuccess={onAddSuccess} showToast={showToast} />}
+            {mode === 'sports' && !deviceMode && <SportsScanner onAddSuccess={onAddSuccess} showToast={showToast} />}
           </div>
         </>
       ) : (

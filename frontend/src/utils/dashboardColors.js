@@ -28,6 +28,11 @@ const TYPE_CHART_COLORS = Object.fromEntries(
     Heroism: '#e2e8f0',
     Villainy: '#475569',
     Neutral: '#94a3b8',
+    Baseball: '#ef4444',
+    Basketball: '#f97316',
+    Football: '#22c55e',
+    Hockey: '#38bdf8',
+    Soccer: '#a855f7',
   }).map(([name, color]) => [name.toLowerCase(), color])
 );
 

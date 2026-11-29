@@ -69,6 +69,8 @@ const API_MOUNTS = [
   { path: '/api/precons', router: () => require('./precons'), device: 'mount' },
   // Price alerts go out through webhooks and mail relays a server reaches.
   { path: '/api/notifications', router: 'notifications', device: 501 },
+  // Sports card Gemini Vision identification + sharp-backed photo storage.
+  { path: '/api/sports', router: 'sportsVision', device: 501 },
 ];
 
 // Answered by server.js itself rather than by a router: the readiness probe, which

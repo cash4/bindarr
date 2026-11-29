@@ -178,5 +178,23 @@
     "tcgplayerCategories": [86],
     "scan": { "publishedIds": null },
     "psaBrand": "GUNDAM"
+  },
+  {
+    "value": "sports",
+    "label": "Sports Cards",
+    "short": "Sports",
+    "idPrefixes": ["sports-"],
+    "setIdPrefix": "sports-",
+    "provider": "manual",
+    "defaultEnabled": false,
+    "languages": ["en"],
+    "printings": "foil",
+    "features": { "prices": false, "scan": false, "grading": true, "gradedPrices": false, "decks": false },
+    "deck": { "defaultFormat": "Collection", "defaultSize": 1 },
+    "cardBack": "sports",
+    "marketplaces": { "tcgplayer": false, "cardmarket": false, "tcgplayerSearchLine": null },
+    "tcgplayerCategories": [],
+    "scan": { "publishedIds": null },
+    "psaBrand": null
   }
 ]

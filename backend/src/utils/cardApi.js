@@ -74,6 +74,7 @@ const PROVIDERS = {
   lorcast: () => lorcastApi,
   riftcodex: () => require('../riftcodexApi'),
   tcgcsv: (game) => require('../tcgcsvGameApi').forGame(game),
+  manual: (game) => require('../manualCardApi').forGame(game),
 };
 const providerOf = (game) => {
   const entry = games.get(game);

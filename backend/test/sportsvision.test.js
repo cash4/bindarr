@@ -1,0 +1,162 @@
+// Offline tests for Sports card Gemini Vision identification and custom card
+// creation (routes/sportsVision.js). No network calls leave the machine.
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bindarr-sportsvision-'));
+const tmpDb = path.join(tmpDir, 'bindarr.db');
+process.env.DB_PATH = tmpDb;
+
+const express = require('express');
+const http = require('http');
+const db = require('../src/db');
+const sportsRouter = require('../src/routes/sportsVision');
+
+// Valid 1x1 transparent PNG.
+const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+async function main() {
+  await db.initDb();
+  const userId = (await db.run(
+    `INSERT INTO users (username, password_hash, role, share_token) VALUES ('tester', 'x', 'admin', 'tok-t')`
+  )).lastID;
+
+  const app = express();
+  app.use(express.json({ limit: '15mb' }));
+  app.use((req, res, next) => { req.user = { id: userId, role: 'admin' }; next(); });
+  app.use('/api/sports', sportsRouter);
+
+  const server = http.createServer(app);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}/api/sports`;
+
+  try {
+    // 1. Unconfigured status and 503 guard.
+    delete process.env.GEMINI_API_KEY;
+    let r = await fetch(`${base}/status`);
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual((await r.json()).configured, false);
+
+    r = await fetch(`${base}/identify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ frontImage: TINY_PNG }),
+    });
+    assert.strictEqual(r.status, 503);
+
+    // 2. Stubbed Gemini Vision response.
+    process.env.GEMINI_API_KEY = 'test-key';
+    let capturedBody = null;
+    sportsRouter._setFetch(async (url, opts) => {
+      assert.ok(url.includes('generativelanguage.googleapis.com'));
+      capturedBody = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  sport: 'Baseball',
+                  player: 'Shohei Ohtani',
+                  year: '2024',
+                  brand: 'Topps Chrome',
+                  set_name: '2024 Topps Chrome Baseball',
+                  number: '#17',
+                  team: 'Los Angeles Dodgers',
+                  parallel: 'Refractor',
+                  serial_number: '17/99',
+                  is_rookie: false,
+                  is_auto: true,
+                  is_relic: false,
+                  notes: 'On-card auto',
+                  confidence: 'high',
+                }),
+              }],
+            },
+          }],
+        }),
+      };
+    });
+
+    r = await fetch(`${base}/identify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ frontImage: TINY_PNG, backImage: TINY_PNG }),
+    });
+    assert.strictEqual(r.status, 200);
+    const idJson = await r.json();
+    assert.strictEqual(capturedBody.contents[0].parts.length, 3, 'prompt + front + back');
+    assert.strictEqual(idJson.card.player, 'Shohei Ohtani');
+    assert.strictEqual(idJson.card.number, '17', 'leading # stripped');
+    assert.strictEqual(idJson.card.is_auto, true);
+    assert.strictEqual(idJson.card.confidence, 'high');
+
+    // 3. Create graded slab with front + back art and collection copy.
+    r = await fetch(`${base}/cards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...idJson.card,
+        quantity: 1,
+        condition: 'Near Mint',
+        printing: 'Holofoil',
+        purchase_price: 50,
+        market_value: 250,
+        grader: 'PSA',
+        grade: 10,
+        cert_number: '12345678',
+        frontImage: TINY_PNG,
+        backImage: TINY_PNG,
+      }),
+    });
+    assert.strictEqual(r.status, 201);
+    const created = await r.json();
+    assert.strictEqual(created.ids.length, 1);
+    assert.ok(created.card_id.startsWith('sports-'));
+
+    const cached = await db.get(`SELECT * FROM card_cache WHERE id = ?`, [created.card_id]);
+    assert.strictEqual(cached.game, 'sports');
+    assert.strictEqual(cached.supertype, 'Baseball');
+    assert.ok(cached.image_url.startsWith('/api/card-art/sports-'));
+    assert.ok(cached.image_url_back.endsWith('_back'));
+
+    const rows = await db.all(`SELECT * FROM collection WHERE card_id = ? AND user_id = ?`, [created.card_id, userId]);
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(rows[0].grader, 'PSA');
+    assert.strictEqual(rows[0].grade, 10);
+
+    // 4. Create multi-copy raw sports card without photos.
+    r = await fetch(`${base}/cards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sport: 'Basketball',
+        player: 'Victor Wembanyama',
+        year: '2023',
+        brand: 'Panini',
+        set_name: '2023-24 Panini Prizm',
+        number: '136',
+        is_rookie: true,
+        quantity: 2,
+      }),
+    });
+    assert.strictEqual(r.status, 201);
+    const multi = await r.json();
+    assert.strictEqual(multi.ids.length, 2);
+    assert.strictEqual(rows[0].market_value, 250);
+
+    console.log('sportsvision.test.js: all assertions passed');
+  } finally {
+    sportsRouter._setFetch(null);
+    delete process.env.GEMINI_API_KEY;
+    await new Promise(resolve => server.close(resolve));
+    await new Promise(resolve => { try { db.dbConnection.close(() => resolve()); } catch { resolve(); } });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+main().catch(err => { console.error(err); process.exitCode = 1; });

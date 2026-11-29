@@ -16,6 +16,8 @@ services:
       - HTTPS_PORT=${HTTPS_PORT-3443}      # Image default. Set HTTPS_PORT= (empty) in .env to serve plain HTTP only behind a reverse proxy
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-} # External URL behind a reverse proxy, e.g. https://cards.example.com
       - TRUST_PROXY=${TRUST_PROXY:-}       # "1" behind a TLS-terminating reverse proxy so rate limiting sees the real client IP
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-} # Optional Gemini API key for Sports card Vision-AI scanning
+      - GEMINI_VISION_MODEL=${GEMINI_VISION_MODEL:-} # Optional override (default: gemini-2.5-flash)
       # Everything below is optional. Uncomment and set as needed.
       # - METRICS_ENABLED=false            # Admin -> Metrics panel and in-memory request/provider counters
       # - PROMETHEUS_METRICS_ENABLED=false # Prometheus /metrics on its own port (not published above; add "9100:9100" to scrape from outside)
