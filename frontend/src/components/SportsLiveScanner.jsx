@@ -292,6 +292,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               preview: item.frontImage,
               provider,
               fallback_used: fallbackUsed,
+              fallback_reason: fallbackReason,
               market_value: c.market_value ?? null,
             }, ...prev].slice(0, 12));
             showToast && showToast(t('sports.autoAddedToast', {
@@ -1099,13 +1100,21 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                 <span style={{ color: 'var(--text-strong)', fontWeight: 500 }}>{c.name}</span>
                 <span>{c.set_name}{c.number ? ` #${c.number}` : ''}</span>
                 {c.provider && (
-                  <span style={{
-                    fontSize: '0.68rem', padding: '0.1rem 0.45rem', borderRadius: '999px',
-                    background: c.provider === 'cardsight' ? 'rgba(34,197,94,0.16)' : 'rgba(251,191,36,0.16)',
-                    color: c.provider === 'cardsight' ? '#4ade80' : '#fbbf24',
-                    border: `1px solid ${c.provider === 'cardsight' ? 'rgba(34,197,94,0.4)' : 'rgba(251,191,36,0.4)'}`,
-                  }}>
+                  <span
+                    title={c.fallback_reason || undefined}
+                    style={{
+                      fontSize: '0.68rem', padding: '0.1rem 0.45rem', borderRadius: '999px',
+                      background: c.provider === 'cardsight' ? 'rgba(34,197,94,0.16)' : 'rgba(251,191,36,0.16)',
+                      color: c.provider === 'cardsight' ? '#4ade80' : '#fbbf24',
+                      border: `1px solid ${c.provider === 'cardsight' ? 'rgba(34,197,94,0.4)' : 'rgba(251,191,36,0.4)'}`,
+                    }}
+                  >
                     {c.provider === 'cardsight' ? 'CardSight' : (c.fallback_used ? 'Gemini (fallback)' : 'Gemini')}
+                  </span>
+                )}
+                {c.fallback_reason && (
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', opacity: 0.85 }}>
+                    ({c.fallback_reason})
                   </span>
                 )}
                 {c.market_value != null && c.market_value > 0 && (

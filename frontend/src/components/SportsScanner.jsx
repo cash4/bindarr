@@ -238,7 +238,11 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         notes: c.notes || '',
       }));
       setConfidence(c.confidence || 'medium');
-      setIdentifiedBy({ provider: data?.provider || 'gemini', fallbackUsed: !!data?.fallback_used });
+      setIdentifiedBy({
+        provider: data?.provider || 'gemini',
+        fallbackUsed: !!data?.fallback_used,
+        fallbackReason: data?.fallback_reason || '',
+      });
       showToast && showToast(t('sports.identifiedToast', { player: c.player || t('sports.unknownPlayer') }));
     } catch (err) {
       setError(err.message || t('sports.errIdentify'));
@@ -485,16 +489,20 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
             <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{t('sports.photosSubtitle')}</p>
           </div>
           {confidence && (
-            <span style={{
-              fontSize: '0.75rem',
-              padding: '0.2rem 0.55rem',
-              borderRadius: '999px',
-              background: 'var(--bg-secondary)',
-              border: '1px solid var(--border-subtle)',
-              color: 'var(--text-strong)',
-            }}>
+            <span
+              title={identifiedBy?.fallbackReason || undefined}
+              style={{
+                fontSize: '0.75rem',
+                padding: '0.2rem 0.55rem',
+                borderRadius: '999px',
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-strong)',
+              }}
+            >
               {identifiedBy?.provider === 'cardsight' ? 'CardSight · ' : (identifiedBy?.fallbackUsed ? 'Gemini (fallback) · ' : 'Gemini · ')}
               {t('sports.confidence', { level: confidence })}
+              {identifiedBy?.fallbackReason ? ` (${identifiedBy.fallbackReason})` : ''}
             </span>
           )}
         </div>

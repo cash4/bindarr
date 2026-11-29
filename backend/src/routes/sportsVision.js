@@ -201,25 +201,37 @@ function normalizeCardsightDetection(det, requestedSport) {
 async function identifyWithCardSight({ front, sport, apiKey }) {
   const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
   const segKey = cleanText(sport, 40).toLowerCase();
-  const segment = CARDSIGHT_SEGMENTS[segKey] || '';
-  const url = segment
-    ? `${baseUrl}/v1/identify/card/${encodeURIComponent(segment)}`
-    : `${baseUrl}/v1/identify/card`;
+  // Baseball is CardSight's default segment on /v1/identify/card; only append
+  // /{segment} for other sports, and fall back to /v1/identify/card on 404.
+  const segment = segKey && segKey !== 'baseball' ? (CARDSIGHT_SEGMENTS[segKey] || '') : '';
+  const urls = segment
+    ? [`${baseUrl}/v1/identify/card/${encodeURIComponent(segment)}`, `${baseUrl}/v1/identify/card`]
+    : [`${baseUrl}/v1/identify/card`];
 
-  const formData = new FormData();
   const ext = front.mimeType === 'image/png' ? 'png' : (front.mimeType === 'image/webp' ? 'webp' : 'jpg');
-  formData.append('image', new Blob([front.buffer], { type: front.mimeType }), `card.${ext}`);
 
   try {
-    const upstream = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'X-API-Key': apiKey },
-      body: formData,
-      signal: AbortSignal.timeout(20000),
-    });
+    let upstream = null;
+    for (let i = 0; i < urls.length; i += 1) {
+      const formData = new FormData();
+      formData.append('image', new Blob([front.buffer], { type: front.mimeType }), `card.${ext}`);
+      upstream = await fetchImpl(urls[i], {
+        method: 'POST',
+        headers: { 'X-API-Key': apiKey },
+        body: formData,
+        signal: AbortSignal.timeout(20000),
+      });
+      if (upstream.status !== 404 || i === urls.length - 1) break;
+    }
     if (!upstream.ok) {
-      const errBody = await upstream.json().catch(() => ({}));
-      const detail = cleanText(errBody?.error?.message || errBody?.message || `HTTP ${upstream.status}`, 200);
+      const errText = await upstream.text().catch(() => '');
+      let detail = `HTTP ${upstream.status}`;
+      try {
+        const errBody = JSON.parse(errText);
+        detail = cleanText(errBody?.error?.message || errBody?.message || errBody?.detail || detail, 200);
+      } catch {
+        if (errText.trim()) detail = cleanText(`${detail}: ${errText.trim()}`, 200);
+      }
       return { ok: false, status: upstream.status, reason: `CardSight error (${detail})` };
     }
     const payload = await upstream.json();
@@ -333,6 +345,7 @@ router.post('/identify', async (req, res) => {
     fallbackReason = csResult.ok
       ? `CardSight returned ${csResult.card.confidence} confidence${csResult.card.player ? '' : ' (no player name)'}`
       : csResult.reason;
+    console.warn(`Sports identify falling back to Gemini: ${fallbackReason}`);
   }
 
   // 2. Fallback to Gemini Vision if CardSight wasn't configured or returned unacceptable info.
