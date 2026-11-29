@@ -856,8 +856,15 @@ async function embedPhase(job) {
     while (inflight.size) {
       const settled = await Promise.race(inflight.values());
       inflight.delete(settled.task.id);
-      if (settled.err) failed++;
-      else {
+      if (settled.err) {
+        failed++;
+        // A permanent 404 (never 5xx/timeout) means the provider has no artwork at
+        // that URL. Clearing it removes the stuck "not indexed yet" warning and
+        // stops future builds from retrying the same dead URLs.
+        if (settled.err.status === 404 && !settled.task.id.endsWith('_back')) {
+          await db.run(`UPDATE card_cache SET image_url = '' WHERE id = ?`, [settled.task.id]).catch(() => {});
+        }
+      } else {
         ids.push(settled.task.id);
         vecs.push(settled.vec);
         srcs[settled.task.id] = settled.task.url;
