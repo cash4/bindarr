@@ -14,6 +14,7 @@
 // null when the provider has no such set. That is the whole contract: a fourth
 // game is one more entry, and nothing else here needs to know about it.
 const db = require('./db');
+const games = require('./utils/games');
 const languages = require('./utils/languages');
 const pokemonProvider = require('./utils/pokemonProvider');
 const { matcher } = require('./utils/setCatalogueMatch');
@@ -272,6 +273,32 @@ async function listRiftbound(setId) {
   };
 }
 
+// --- TCGCSV-backed games (SWU, Yu-Gi-Oh!, One Piece, Digimon, FaB, Gundam) -------
+
+const tcgcsvId = (game, setId) => `${game}-${String(setId || '').trim().toLowerCase().replace(new RegExp(`^${game}-`), '')}`;
+
+function makeTcgcsvLister(game) {
+  return async function listTcgcsv(setId) {
+    const tcgcsvGameApi = require('./tcgcsvGameApi');
+    const id = tcgcsvId(game, setId);
+    const cards = await tcgcsvGameApi.getCardsBySet(game, id);
+    if (!cards.length) return null;
+    const row = await db.get(`SELECT name, release_date, ptcgo_code, total FROM sets WHERE id = ?`, [id]);
+    const code = (row && row.ptcgo_code) || id.slice(game.length + 1).toUpperCase();
+    return {
+      ids: cards.map(c => c.id),
+      set: {
+        id,
+        name: (row && row.name) || cards[0].set_name || id,
+        release_date: (row && row.release_date) || '',
+        total: (row && row.total) || cards.length,
+        tcgplayer_set_code: /^G\d+$/i.test(code) ? undefined : code,
+      },
+      source: 'tcgcsv',
+    };
+  };
+}
+
 // --- Registry ---------------------------------------------------------------------
 
 const LISTERS = {
@@ -279,6 +306,9 @@ const LISTERS = {
   pokemon: listPokemon,
   lorcana: listLorcana,
   riftbound: listRiftbound,
+  ...Object.fromEntries(
+    games.GAMES.filter(g => g.provider === 'tcgcsv').map(g => [g.value, makeTcgcsvLister(g.value)])
+  ),
 };
 
 // The key a listing is stored under: the set id as card_cache spells it for that
@@ -288,6 +318,7 @@ function listingKey(game, setId, lang) {
   if (game === 'mtg') return { setId: mtgCode(setId), lang: 'en' };
   if (game === 'lorcana') return { setId: lorcanaId(setId), lang: 'en' };
   if (game === 'riftbound') return { setId: riftboundId(setId), lang: 'en' };
+  if (games.get(game)?.provider === 'tcgcsv') return { setId: tcgcsvId(game, setId), lang: 'en' };
   return { setId: String(setId || '').trim(), lang: languages.toCode(lang) };
 }
 
@@ -298,6 +329,7 @@ async function currentSource(game, lang) {
   if (game === 'mtg') return 'scryfall';
   if (game === 'lorcana') return 'lorcast';
   if (game === 'riftbound') return 'riftcodex';
+  if (games.get(game)?.provider === 'tcgcsv') return 'tcgcsv';
   if (game === 'pokemon') return pokemonProvider.providerFor(lang);
   return game;
 }

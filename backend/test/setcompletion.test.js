@@ -276,6 +276,39 @@ async function testLorcanaAndPicker() {
   console.log('PASS: Lorcana listing and the owned-sets list');
 }
 
+// --- 5. SWU (and other TCGCSV-backed games) ---------------------------------------
+async function testSwu() {
+  await db.run(
+    `INSERT INTO sets (id, name, release_date, ptcgo_code, total, game)
+     VALUES ('swu-sor', 'Spark of Rebellion', '2024-03-08', 'SOR', 2, 'swu')`
+  );
+  await db.run(
+    `INSERT INTO card_cache (id, name, set_id, set_name, number, rarity, price_trend, price_normal, price_currency, game)
+     VALUES
+       ('swu-1001', 'Luke Skywalker', 'swu-sor', 'Spark of Rebellion', '1', 'Legendary', 25.0, 25.0, 'USD', 'swu'),
+       ('swu-1002', 'Darth Vader', 'swu-sor', 'Spark of Rebellion', '2', 'Legendary', 30.0, 30.0, 'USD', 'swu')`
+  );
+  await db.run(`INSERT INTO collection (card_id, user_id, quantity, game) VALUES ('swu-1001', 1, 1, 'swu')`);
+
+  // Both explicit ?game=swu and bare prefix (swu-sor) resolve cleanly.
+  let res = await call(getCompletion, { set: 'swu-sor', game: 'swu' });
+  assert.strictEqual(res.statusCode, 200, JSON.stringify(res.body));
+  assert.strictEqual(res.body.game, 'swu');
+  assert.strictEqual(res.body.set.id, 'swu-sor');
+  assert.strictEqual(res.body.set.tcgplayer_set_code, 'SOR');
+  assert.deepStrictEqual(res.body.cards.map(c => [c.number, c.owned]), [['1', 1], ['2', 0]]);
+  assert.deepStrictEqual(res.body.summary.cards, {
+    total: 2, owned: 1, missing: 1, percent: 50, missing_value: { USD: 30 }, unpriced_missing: 0,
+  });
+
+  res = await call(getCompletion, { set: 'swu-sor' });
+  assert.strictEqual(res.statusCode, 200, 'bare swu- prefix resolves without ?game=');
+  res = await call(getSets, { game: 'swu' });
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(res.body.map(s => s.set_id), ['swu-sor']);
+  console.log('PASS: SWU (TCGCSV) set completion');
+}
+
 async function main() {
   tcgApi.tcgClient.defaults.adapter = refuse('pokemontcg.io');
   tcgcsvApi.client.defaults.adapter = refuse('TCGCSV');
@@ -285,6 +318,7 @@ async function main() {
     await testPokemon();
     await testMtg();
     await testLorcanaAndPicker();
+    await testSwu();
   } finally {
     try { db.dbConnection.close(); } catch { /* already closed */ }
     for (const suffix of ['', '-wal', '-shm']) {

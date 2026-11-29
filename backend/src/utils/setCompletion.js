@@ -161,6 +161,8 @@ function buildCompletion({ game, set, cards, owned, wanted = [] }) {
       rarity: card.rarity || '',
       image_url: card.image_url || '',
       image_url_back: card.image_url_back || null,
+      orientation: card.orientation || null,
+      type_line: card.type_line || null,
       language: card.language || 'English',
       game,
       set_id: card.set_id,

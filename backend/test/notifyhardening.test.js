@@ -62,10 +62,13 @@ const listen = (handler) => new Promise(resolve => {
 });
 
 // Settles with the promise, or with 'hung' if it has not after `ms`.
-const within = (promise, ms) => Promise.race([
-  promise.then(value => ({ value }), error => ({ error })),
-  new Promise(resolve => setTimeout(() => resolve('hung'), ms)),
-]);
+const within = (promise, ms) => {
+  let timer;
+  return Promise.race([
+    promise.then(value => ({ value }), error => ({ error })),
+    new Promise(resolve => { timer = setTimeout(() => resolve('hung'), ms); }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 async function main() {
   await db.initDb();
@@ -162,6 +165,4 @@ main()
   })
   .finally(async () => {
     await cleanup();
-    // The flood receiver may still be mid-write on a destroyed socket.
-    process.exit(process.exitCode || 0);
   });
