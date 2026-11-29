@@ -539,6 +539,7 @@
   "sports.printing": "Finish / Printing",
   "sports.purchasePrice": "Purchase Price",
   "sports.marketValue": "Est. Value",
+  "sports.marketPriceLabel": "MARKET PRICE",
   "sports.fetchPriceHint": "Fetch CardSight market price",
   "sports.fetchPriceBtn": "Fetch CardSight Price",
   "sports.fetchingPrice": "Fetching price...",

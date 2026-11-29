@@ -802,7 +802,9 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
               {/* Price Panel */}
               <div style={{ borderTop: '1px solid var(--border-glass)', borderBottom: '1px solid var(--border-glass)', padding: '0.75rem 0', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '1rem' }}>
                 <div>
-                  <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 700 }}>{t('inspector.marketPrice')}</div>
+                  <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 700 }}>
+                    {activeCard.game === 'sports' ? t('sports.marketPriceLabel') : t('inspector.marketPrice')}
+                  </div>
                   <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--accent-yellow)', marginTop: '0.15rem' }}>
                     <Price value={displayPrice} currency={activeCard.price_currency} />
                   </div>

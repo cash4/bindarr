@@ -785,17 +785,20 @@ router.post('/cards', async (req, res) => {
 
       await upsertSportsSet({ setId, setName, sport, year });
 
+      const marketValueSource = marketValue != null && marketValue > 0
+        ? (cleanText(body.price_source, 40).toLowerCase() === 'cardsight' || cardsightId ? 'CardSight' : 'manual')
+        : null;
       const inserted = [];
       for (let i = 0; i < qty; i += 1) {
         const r = await db.run(
           `INSERT INTO collection (
              card_id, user_id, quantity, condition, printing, language,
-             purchase_price, market_value, grader, grade, cert_number, notes,
+             purchase_price, market_value, market_value_source, grader, grade, cert_number, notes,
              list_type, game
-           ) VALUES (?, ?, 1, ?, ?, 'English', ?, ?, ?, ?, ?, ?, 'collection', 'sports')`,
+           ) VALUES (?, ?, 1, ?, ?, 'English', ?, ?, ?, ?, ?, ?, ?, 'collection', 'sports')`,
           [
             cardId, req.user.id, condition, printing,
-            purchasePrice, marketValue, grader, grade, certNumber || null, notes,
+            purchasePrice, marketValue, marketValueSource, grader, grade, certNumber || null, notes,
           ]
         );
         inserted.push(r.lastID);
