@@ -66,7 +66,7 @@ const invalidate = () => { idCache = null; };
 // orientation (`rotate()` with no argument applies it, then drops the tag), caps
 // the width, and re-encodes. Re-encoding is the point — it means an upload cannot
 // smuggle anything but pixels into a file the server later serves back.
-async function save(cardId, buffer) {
+async function save(cardId, buffer, { sharpen = false } = {}) {
   if (!isValidId(cardId)) throw new Error('Invalid card id');
   if (!buffer || !buffer.length) throw new Error('Empty image');
   if (buffer.length > MAX_UPLOAD_BYTES) throw new Error('Image too large');
@@ -75,9 +75,11 @@ async function save(cardId, buffer) {
   const meta = await sharp(buffer).metadata();
   if (!meta.width || !meta.height) throw new Error('Not a readable image');
 
-  const png = await sharp(buffer)
+  let pipeline = sharp(buffer)
     .rotate()
-    .resize({ width: MAX_WIDTH, withoutEnlargement: true })
+    .resize({ width: MAX_WIDTH, withoutEnlargement: true });
+  if (sharpen) pipeline = pipeline.sharpen({ sigma: 0.7 });
+  const png = await pipeline
     .png({ compressionLevel: 9 })
     .toBuffer();
 

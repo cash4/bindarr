@@ -522,17 +522,11 @@ router.post('/cards', async (req, res) => {
     if (body.frontImage) {
       const front = parseDataUrl(body.frontImage);
       if (!front) return res.status(400).json({ error: 'Invalid front image.' });
-      if (cardsightId) {
-        // Keep the taken photo on disk as `${cardId}_photo`, and serve the live
-        // CardSight stock image first with automatic fallback to `${cardId}_photo`
-        // if CardSight has no image or if CARDSIGHT_API_KEY is ever removed.
-        const photoId = `${cardId}_photo`;
-        await cardArt.save(photoId, front.buffer);
-        imageUrl = `/api/card-art/cardsight/${encodeURIComponent(cardsightId)}.jpg?fallback=${encodeURIComponent(photoId)}`;
-      } else {
-        await cardArt.save(cardId, front.buffer);
-        imageUrl = `/api/card-art/${encodeURIComponent(cardId)}.png`;
-      }
+      // Default to the user's own auto-cropped photo (crisper & shows actual
+      // card condition/centering); CardSight stock image is used when no photo
+      // was taken.
+      await cardArt.save(cardId, front.buffer, { sharpen: true });
+      imageUrl = `/api/card-art/${encodeURIComponent(cardId)}.png`;
     } else if (cardsightId && !imageUrl) {
       imageUrl = `/api/card-art/cardsight/${encodeURIComponent(cardsightId)}.jpg`;
     } else if (!imageUrl && typeof body.stock_image_url === 'string' && /^https?:\/\//i.test(body.stock_image_url.trim())) {
@@ -542,7 +536,7 @@ router.post('/cards', async (req, res) => {
       const back = parseDataUrl(body.backImage);
       if (!back) return res.status(400).json({ error: 'Invalid back image.' });
       const backId = `${cardId}_back`;
-      await cardArt.save(backId, back.buffer);
+      await cardArt.save(backId, back.buffer, { sharpen: true });
       imageUrlBack = `/api/card-art/${encodeURIComponent(backId)}.png`;
     }
 

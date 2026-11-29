@@ -148,14 +148,21 @@ export function localDewarp(canvas, quad, scratch) {
 }
 
 // Rectify a detected card out of a camera frame at true trading-card aspect
-// ratio (2.5 x 3.5 -> 750x1050 portrait, or 1050x750 for horizontal cards),
-// cropping away the table/background so the stored art is JUST the card.
-export function localDewarpCard(canvas, quad, scratch, portraitW = 750, portraitH = 1050) {
+// ratio (2.5 x 3.5 -> 745x1043 portrait, matching cardArt.MAX_WIDTH so sharp
+// needs no second resample, or 1043x745 for horizontal cards).
+// Insets the detected corners slightly inward (`inset = 0.012`) to trim any
+// dark mat/table sliver along the card edge, and encodes at 0.96 quality.
+export function localDewarpCard(canvas, quad, scratch, portraitW = 745, portraitH = 1043, inset = 0.012) {
   if (!Array.isArray(quad) || quad.length !== 4) return null;
   try {
     const w = canvas.width, h = canvas.height;
-    const src = quad.map(p => ({ x: p.x * w, y: p.y * h }));
-    if (src.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
+    const raw = quad.map(p => ({ x: p.x * w, y: p.y * h }));
+    if (raw.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
+    const cx = (raw[0].x + raw[1].x + raw[2].x + raw[3].x) / 4;
+    const cy = (raw[0].y + raw[1].y + raw[2].y + raw[3].y) / 4;
+    const src = inset > 0
+      ? raw.map(p => ({ x: p.x + (cx - p.x) * inset, y: p.y + (cy - p.y) * inset }))
+      : raw;
     const topW = Math.hypot(src[1].x - src[0].x, src[1].y - src[0].y);
     const botW = Math.hypot(src[2].x - src[3].x, src[2].y - src[3].y);
     const leftH = Math.hypot(src[3].x - src[0].x, src[3].y - src[0].y);
@@ -175,7 +182,7 @@ export function localDewarpCard(canvas, quad, scratch, portraitW = 750, portrait
     c.width = outW;
     c.height = outH;
     c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(out), outW, outH), 0, 0);
-    return c.toDataURL('image/jpeg', 0.9);
+    return c.toDataURL('image/jpeg', 0.96);
   } catch {
     return null;
   }

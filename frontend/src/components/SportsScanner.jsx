@@ -3,6 +3,8 @@ import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info, ScanL
 import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 import { isGameEnabled } from '../utils/games';
+import { requestDetect, DETECT_W } from '../utils/cardDetector';
+import { localDewarpCard } from './scanner/scanFrame';
 import SportsLiveScanner from './SportsLiveScanner';
 import SportsSetManager from './SportsSetManager';
 
@@ -37,9 +39,11 @@ const EMPTY_FORM = {
   notes: '',
 };
 
-// Downscale camera/gallery photos client-side so 12MP phone shots upload fast
-// and stay well under Express's JSON body limit while keeping fine text sharp.
-function fileToDataUrl(file) {
+// Downscale camera/gallery photos client-side and run the corner detector once
+// so we get BOTH:
+//   - `original`: full-frame photo with natural margin (best for CardSight AI)
+//   - `cropped`:  straightened card-only perspective crop (best for saved art)
+function fileToCardImages(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image'));
@@ -50,12 +54,36 @@ function fileToDataUrl(file) {
         const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(img.width, img.height, 1));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.88));
+        const fullCanvas = document.createElement('canvas');
+        fullCanvas.width = w;
+        fullCanvas.height = h;
+        fullCanvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        const original = fullCanvas.toDataURL('image/jpeg', 0.9);
+
+        // Run the ONNX/contour card-corner detector on a 384x384 copy; fall back
+        // gracefully to `original` if no card quad is detected or if it times out.
+        const detectCanvas = document.createElement('canvas');
+        detectCanvas.width = DETECT_W;
+        detectCanvas.height = DETECT_W;
+        detectCanvas.getContext('2d').drawImage(fullCanvas, 0, 0, DETECT_W, DETECT_W);
+
+        let settled = false;
+        const finish = (cropped) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ original, cropped: cropped || original });
+        };
+        const timer = setTimeout(() => finish(null), 2500);
+        const submitted = requestDetect(detectCanvas, (found) => {
+          if (found?.detected && Array.isArray(found.quad) && found.quad.length === 4) {
+            const scratch = { current: null };
+            finish(localDewarpCard(fullCanvas, found.quad, scratch));
+          } else {
+            finish(null);
+          }
+        });
+        if (!submitted) finish(null);
       };
       img.src = reader.result;
     };
@@ -157,6 +185,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   const [entryMode, setEntryMode] = useState('live'); // 'live' | 'manual' | 'csv'
   const [status, setStatus] = useState(null);
   const [frontImage, setFrontImage] = useState('');
+  const [frontOriginal, setFrontOriginal] = useState('');
   const [backImage, setBackImage] = useState('');
   const [identifying, setIdentifying] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -198,9 +227,13 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   const handlePickPhoto = async (side, file) => {
     setError('');
     try {
-      const dataUrl = await fileToDataUrl(file);
-      if (side === 'front') setFrontImage(dataUrl);
-      else setBackImage(dataUrl);
+      const { original, cropped } = await fileToCardImages(file);
+      if (side === 'front') {
+        setFrontImage(cropped);
+        setFrontOriginal(original);
+      } else {
+        setBackImage(cropped);
+      }
     } catch {
       setError(t('sports.errReadPhoto'));
     }
@@ -214,6 +247,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
     try {
       const { data } = await sendJson('/api/sports/identify', 'POST', {
         frontImage,
+        identifyImage: frontOriginal || undefined,
         backImage: backImage || undefined,
         sport: form.sport,
       });
@@ -258,6 +292,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
 
   const resetForm = () => {
     setFrontImage('');
+    setFrontOriginal('');
     setBackImage('');
     setConfidence(null);
     setIdentifiedBy(null);
@@ -523,7 +558,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
             hint={t('sports.frontHint')}
             image={frontImage}
             onPick={(file) => handlePickPhoto('front', file)}
-            onClear={() => setFrontImage('')}
+            onClear={() => { setFrontImage(''); setFrontOriginal(''); }}
             disabled={identifying || saving}
           />
           <PhotoSlot
