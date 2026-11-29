@@ -363,6 +363,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
       grade: c.grade != null ? String(c.grade) : '',
       cert_number: c.cert_number || '',
       notes: c.notes || '',
+      cardsight_id: c.cardsight_id || '',
       frontImage: item.frontImage,
       backImage: item.backImage || '',
     });

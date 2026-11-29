@@ -473,13 +473,27 @@ router.post('/cards', async (req, res) => {
     }
     const cardId = existing ? existing.id : `sports-${crypto.randomUUID()}`;
 
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const cardsightId = UUID_RE.test(cleanText(body.cardsight_id, 80)) ? cleanText(body.cardsight_id, 80) : '';
+
     let imageUrl = existing?.image_url || '';
     let imageUrlBack = existing?.image_url_back || null;
     if (body.frontImage) {
       const front = parseDataUrl(body.frontImage);
       if (!front) return res.status(400).json({ error: 'Invalid front image.' });
-      await cardArt.save(cardId, front.buffer);
-      imageUrl = `/api/card-art/${encodeURIComponent(cardId)}.png`;
+      if (cardsightId) {
+        // Keep the taken photo on disk as `${cardId}_photo`, and serve the live
+        // CardSight stock image first with automatic fallback to `${cardId}_photo`
+        // if CardSight has no image or if CARDSIGHT_API_KEY is ever removed.
+        const photoId = `${cardId}_photo`;
+        await cardArt.save(photoId, front.buffer);
+        imageUrl = `/api/card-art/cardsight/${encodeURIComponent(cardsightId)}.jpg?fallback=${encodeURIComponent(photoId)}`;
+      } else {
+        await cardArt.save(cardId, front.buffer);
+        imageUrl = `/api/card-art/${encodeURIComponent(cardId)}.png`;
+      }
+    } else if (cardsightId && !imageUrl) {
+      imageUrl = `/api/card-art/cardsight/${encodeURIComponent(cardsightId)}.jpg`;
     } else if (!imageUrl && typeof body.stock_image_url === 'string' && /^https?:\/\//i.test(body.stock_image_url.trim())) {
       imageUrl = body.stock_image_url.trim().slice(0, 500);
     }

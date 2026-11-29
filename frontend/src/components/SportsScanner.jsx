@@ -235,6 +235,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         grader: c.grader || prev.grader,
         grade: c.grade != null ? String(c.grade) : prev.grade,
         cert_number: c.cert_number || prev.cert_number,
+        cardsight_id: c.cardsight_id || '',
         notes: c.notes || '',
       }));
       setConfidence(c.confidence || 'medium');

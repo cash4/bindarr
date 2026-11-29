@@ -23,6 +23,46 @@ router.get('/index', (req, res) => {
   }
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CARDSIGHT_DEFAULT_BASE = 'https://api.cardsight.ai';
+
+// Live proxy for CardSight AI card images (free on all tiers, never stored on
+// disk per CardSight TOS Section 3(b)/(c)). If CARDSIGHT_API_KEY is unset or
+// CardSight has no image for this card, seamlessly falls back to the user's own
+// saved cropped photo (`?fallback=<cardArtId>`).
+router.get('/cardsight/:csId.jpg', async (req, res) => {
+  const csId = String(req.params.csId || '').trim();
+  const fallbackId = String(req.query.fallback || '').trim();
+  const serveFallback = () => {
+    const file = fallbackId ? cardArt.resolve(fallbackId) : null;
+    if (!file) return res.status(404).json({ error: 'No art for this card' });
+    res.set('Cache-Control', 'public, max-age=0, must-revalidate');
+    return sendFileAt(res, file);
+  };
+
+  if (!UUID_RE.test(csId)) return serveFallback();
+  const apiKey = String(process.env.CARDSIGHT_API_KEY || '').trim();
+  if (!apiKey) return serveFallback();
+
+  const baseUrl = String(process.env.CARDSIGHT_BASE_URL || CARDSIGHT_DEFAULT_BASE).trim().replace(/\/+$/, '');
+  try {
+    const upstream = await fetch(`${baseUrl}/v1/images/cards/${encodeURIComponent(csId)}?format=raw`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!upstream.ok) return serveFallback();
+    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+    if (!contentType.startsWith('image/')) return serveFallback();
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (!buf.length) return serveFallback();
+    res.set('Content-Type', contentType);
+    res.set('Cache-Control', 'public, max-age=86400');
+    return res.send(buf);
+  } catch {
+    return serveFallback();
+  }
+});
+
 // The art itself. must-revalidate rather than a long max-age: replacing art is a
 // normal thing to do here, and a stale year-long cache would hide the fix.
 router.get('/:cardId.png', (req, res) => {
