@@ -540,6 +540,8 @@
   "sports.purchasePrice": "Purchase Price",
   "sports.marketValue": "Est. Value",
   "sports.fetchPriceHint": "Fetch CardSight market price",
+  "sports.fetchPriceBtn": "Fetch CardSight Price",
+  "sports.fetchingPrice": "Fetching price...",
   "sports.priceFoundToast": "CardSight price: ${price} ({count} listings)",
   "sports.priceNotFound": "No CardSight pricing found for this card.",
   "sports.grader": "Grader",

@@ -625,6 +625,28 @@ router.post('/price', async (req, res) => {
   if (!result) {
     return res.status(404).json({ error: 'No CardSight pricing found for this card.' });
   }
+  const saveCardId = cleanText(b.save_card_id, 128);
+  const saveEntryId = Number.isInteger(Number(b.save_entry_id)) && Number(b.save_entry_id) > 0 ? Number(b.save_entry_id) : null;
+  if (saveCardId || saveEntryId) {
+    await db.withTransaction(async () => {
+      if (saveCardId) {
+        await db.run(
+          `UPDATE card_cache
+              SET price_trend = ?, price_currency = 'USD', price_source = 'cardsight'
+            WHERE id = ? AND game = 'sports'`,
+          [result.price, saveCardId]
+        );
+      }
+      if (saveEntryId) {
+        await db.run(
+          `UPDATE collection
+              SET market_value = ?, market_value_source = 'CardSight'
+            WHERE id = ? AND user_id = ?`,
+          [result.price, saveEntryId, req.user.id]
+        );
+      }
+    });
+  }
   res.json({
     market_value: result.price,
     sample_size: result.sampleSize,

@@ -325,6 +325,49 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
     }
   };
 
+  const handleFetchSportsPrice = async () => {
+    setFetchingValue(true);
+    try {
+      const cardId = activeCard.card_id || activeCard.id;
+      const yearMatch = String(activeCard.set_name || '').match(/\b(19|20)\d{2}\b/);
+      const res = await fetch('/api/sports/price', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          player: String(activeCard.name || '').replace(/\s*\([^)]*\)\s*$/, '').trim(),
+          year: yearMatch ? yearMatch[0] : '',
+          set_name: activeCard.set_name || '',
+          number: activeCard.number || '',
+          parallel: activeCard.rarity || 'Base',
+          sport: activeCard.supertype || 'Baseball',
+          grader: mode === 'edit' ? grader : (activeCard.grader || 'Raw'),
+          grade: mode === 'edit' ? (grade === '' ? null : Number(grade)) : (activeCard.grade ?? null),
+          save_card_id: cardId,
+          save_entry_id: targetEntryId || undefined,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || body?.market_value == null) {
+        showToast && showToast(body?.error || t('sports.priceNotFound'));
+        return;
+      }
+      card.price_trend = body.market_value;
+      card.price_currency = 'USD';
+      card.market_value = body.market_value;
+      card.market_value_source = 'CardSight';
+      setMarketValue(String(body.market_value));
+      showToast && showToast(t('sports.priceFoundToast', {
+        price: Number(body.market_value).toFixed(2),
+        count: body.sample_size || 1,
+      }));
+      onUpdate && onUpdate();
+    } catch {
+      showToast && showToast(t('sports.priceNotFound'));
+    } finally {
+      setFetchingValue(false);
+    }
+  };
+
   // Ask the graded-price provider what this slab is worth and drop the answer into
   // the field. One card, one request, because the free tier is metered per day —
   // so this is a button the owner presses, never a sweep.
@@ -815,6 +858,18 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
                   A search is still offered, as its own action with its own words, so
                   the reader can tell which of the two they are about to get. */}
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {activeCard.game === 'sports' && !isDeviceMode() && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={fetchingValue}
+                    onClick={handleFetchSportsPrice}
+                    style={{ flex: 1, minWidth: '160px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem', fontSize: '0.75rem' }}
+                  >
+                    <RefreshCw size={13} className={fetchingValue ? 'spin' : ''} />
+                    <span>{fetchingValue ? t('sports.fetchingPrice') : t('sports.fetchPriceBtn')}</span>
+                  </button>
+                )}
                 {tcgplayerUrl(activeCard) && (
                   <a
                     href={tcgplayerUrl(activeCard)} target="_blank" rel="noopener noreferrer"
