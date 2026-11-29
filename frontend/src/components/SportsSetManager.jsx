@@ -1,0 +1,263 @@
+import { useState, useEffect, useCallback } from 'react';
+import { Trash2, ChevronDown, ChevronUp, X, RefreshCw, Sparkles } from 'lucide-react';
+import { useT } from '../utils/i18n';
+import { fetchJson, sendJson, isAbortError } from '../utils/request';
+
+export default function SportsSetManager({ refreshKey = 0, onChanged, showToast }) {
+  const { t } = useT();
+  const [sets, setSets] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [expandedSetId, setExpandedSetId] = useState(null);
+  const [setCards, setSetCards] = useState({}); // setId -> cards[]
+
+  const loadSets = useCallback(async (signal) => {
+    setLoading(true);
+    try {
+      const { data } = await fetchJson('/api/sports/sets', { signal });
+      setSets(Array.isArray(data) ? data : []);
+    } catch (err) {
+      if (!isAbortError(err)) setSets([]);
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadSets(controller.signal);
+    return () => controller.abort();
+  }, [loadSets, refreshKey]);
+
+  const loadSetCards = async (setId) => {
+    try {
+      const { data } = await fetchJson(`/api/sports/sets/${encodeURIComponent(setId)}/cards`);
+      setSetCards((prev) => ({ ...prev, [setId]: Array.isArray(data) ? data : [] }));
+    } catch {
+      setSetCards((prev) => ({ ...prev, [setId]: [] }));
+    }
+  };
+
+  const toggleExpand = async (setId) => {
+    if (expandedSetId === setId) {
+      setExpandedSetId(null);
+      return;
+    }
+    setExpandedSetId(setId);
+    await loadSetCards(setId);
+  };
+
+  const runCleanup = async (scansOnly) => {
+    setBusy(true);
+    try {
+      const { data } = await sendJson('/api/sports/sets/cleanup', 'POST', { scans_only: scansOnly });
+      showToast && showToast(t('sports.cleanupDone', { cards: data.cards_removed, sets: data.sets_removed }));
+      setExpandedSetId(null);
+      await loadSets();
+      onChanged && onChanged();
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.cleanupErr'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeUnownedInSet = async (set) => {
+    setBusy(true);
+    try {
+      const { data } = await sendJson(`/api/sports/sets/${encodeURIComponent(set.id)}/unowned`, 'DELETE');
+      showToast && showToast(t('sports.cleanupDone', { cards: data.cards_removed, sets: data.sets_removed }));
+      if (expandedSetId === set.id) await loadSetCards(set.id);
+      await loadSets();
+      onChanged && onChanged();
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.cleanupErr'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteSet = async (set) => {
+    setBusy(true);
+    try {
+      await sendJson(`/api/sports/sets/${encodeURIComponent(set.id)}`, 'DELETE');
+      showToast && showToast(t('sports.setDeleted', { name: set.name }));
+      if (expandedSetId === set.id) setExpandedSetId(null);
+      await loadSets();
+      onChanged && onChanged();
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.cleanupErr'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteCard = async (setId, card) => {
+    setBusy(true);
+    try {
+      await sendJson(`/api/sports/cards/${encodeURIComponent(card.id)}`, 'DELETE');
+      setSetCards((prev) => ({
+        ...prev,
+        [setId]: (prev[setId] || []).filter((c) => c.id !== card.id),
+      }));
+      await loadSets();
+      onChanged && onChanged();
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.cleanupErr'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem' }}>
+        <div>
+          <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.manageSetsTitle')}</h3>
+          <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+            {t('sports.manageSetsSubtitle')}
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ fontSize: '0.78rem', padding: '0.35rem 0.65rem' }}
+            disabled={busy}
+            onClick={() => runCleanup(true)}
+          >
+            <Sparkles size={14} />
+            <span>{t('sports.cleanupScansBtn')}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ fontSize: '0.78rem', padding: '0.35rem 0.65rem' }}
+            disabled={busy}
+            onClick={() => loadSets()}
+            aria-label="Refresh"
+          >
+            <RefreshCw size={14} />
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{t('sports.loadingSets')}</div>
+      ) : sets.length === 0 ? (
+        <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{t('sports.noSetsYet')}</div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          {sets.map((s) => {
+            const isOpen = expandedSetId === s.id;
+            const cards = setCards[s.id] || [];
+            return (
+              <div
+                key={s.id}
+                style={{
+                  borderRadius: '8px',
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-subtle)',
+                  padding: '0.65rem 0.8rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.55rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => toggleExpand(s.id)}
+                    style={{
+                      background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--text-strong)',
+                      textAlign: 'left', flex: '1 1 200px',
+                    }}
+                  >
+                    {isOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{s.name}</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                        {s.series} · {t('sports.setOwnedCount', { owned: s.owned, total: s.total })}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    {s.unowned > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ fontSize: '0.75rem', padding: '0.28rem 0.55rem' }}
+                        disabled={busy}
+                        onClick={() => removeUnownedInSet(s)}
+                      >
+                        <Trash2 size={13} />
+                        <span>{t('sports.removeMissingBtn', { count: s.unowned })}</span>
+                      </button>
+                    )}
+                    {s.owned === 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ fontSize: '0.75rem', padding: '0.28rem 0.55rem', color: '#f87171' }}
+                        disabled={busy}
+                        onClick={() => deleteSet(s)}
+                      >
+                        <Trash2 size={13} />
+                        <span>{t('sports.deleteSetBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isOpen && (
+                  <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.35rem', maxHeight: '260px', overflowY: 'auto' }}>
+                    {cards.map((c) => (
+                      <div
+                        key={c.id}
+                        style={{
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem',
+                          fontSize: '0.8rem', padding: '0.25rem 0.35rem', borderRadius: '6px',
+                          background: 'var(--bg-primary)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+                          <span style={{ color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
+                            {c.number ? `#${c.number}` : '—'}
+                          </span>
+                          <span style={{ color: 'var(--text-strong)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {c.name}
+                          </span>
+                          <span style={{
+                            fontSize: '0.68rem', padding: '0.08rem 0.4rem', borderRadius: '999px',
+                            background: c.owned > 0 ? 'rgba(34,197,94,0.15)' : 'rgba(148,163,184,0.15)',
+                            color: c.owned > 0 ? '#4ade80' : 'var(--text-secondary)',
+                          }}>
+                            {c.owned > 0 ? `×${c.owned}` : t('sports.missingBadge')}
+                          </span>
+                        </div>
+                        {c.owned === 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: '0.18rem 0.4rem', fontSize: '0.72rem' }}
+                            disabled={busy}
+                            onClick={() => deleteCard(s.id, c)}
+                            aria-label={t('sports.removeCard')}
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 import { isGameEnabled } from '../utils/games';
 import SportsLiveScanner from './SportsLiveScanner';
+import SportsSetManager from './SportsSetManager';
 
 const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
 const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
@@ -176,6 +177,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   const [csvImporting, setCsvImporting] = useState(false);
   const [csvResult, setCsvResult] = useState(null);
   const [csvError, setCsvError] = useState('');
+  const [setsRefreshKey, setSetsRefreshKey] = useState(0);
 
   const sportsEnabled = isGameEnabled('sports');
 
@@ -327,6 +329,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         import_owned: csvImportOwned,
       });
       setCsvResult(data);
+      setSetsRefreshKey((k) => k + 1);
       showToast && showToast(t('sports.csvImportedToast', { count: data.imported, set: data.set_name }));
       onAddSuccess && onAddSuccess();
     } catch (err) {
@@ -387,7 +390,9 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
       {entryMode === 'live' ? (
         active ? <SportsLiveScanner status={status} onAddSuccess={onAddSuccess} showToast={showToast} /> : null
       ) : entryMode === 'csv' ? (
-        <form className="glass-panel" onSubmit={handleCsvImport} style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+        <>
+          <SportsSetManager refreshKey={setsRefreshKey} onChanged={onAddSuccess} showToast={showToast} />
+          <form className="glass-panel" onSubmit={handleCsvImport} style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.csvTitle')}</h3>
             <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
@@ -483,7 +488,8 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
               <span>{csvImporting ? t('sports.csvImporting') : t('sports.csvImportBtn')}</span>
             </button>
           </div>
-        </form>
+          </form>
+        </>
       ) : (
         <>
           <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>

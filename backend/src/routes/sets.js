@@ -71,8 +71,16 @@ router.get('/', async (req, res) => {
       }
     }
     // Sports sets are built locally from scanned cards and CSV checklists; sync
-    // any cached sports sets into `sets` so previously scanned cards appear too.
+    // cached sports sets into `sets` and drop any empty sets whose cards were pruned.
     if (game === 'sports') {
+      await db.run(
+        `DELETE FROM sets
+          WHERE game = 'sports'
+            AND NOT EXISTS (
+              SELECT 1 FROM card_cache cc
+               WHERE cc.game = 'sports' AND LOWER(cc.set_id) = LOWER(sets.id)
+            )`
+      );
       await db.run(
         `INSERT INTO sets (id, name, series, printed_total, total, release_date, game)
          SELECT set_id, MAX(set_name), MAX(supertype), COUNT(*), COUNT(*), '', 'sports'
@@ -80,8 +88,8 @@ router.get('/', async (req, res) => {
           WHERE game = 'sports' AND COALESCE(set_id, '') <> ''
           GROUP BY set_id
          ON CONFLICT(id) DO UPDATE SET
-           total = MAX(sets.total, excluded.total),
-           printed_total = MAX(sets.printed_total, excluded.printed_total)`
+           total = excluded.total,
+           printed_total = excluded.printed_total`
       );
     }
     const where = game ? `WHERE game = ?` : '';

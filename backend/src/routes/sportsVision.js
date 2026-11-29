@@ -816,4 +816,186 @@ router.post('/sets/import-csv', async (req, res) => {
   }
 });
 
+// Remove empty sports sets & stale set_listings after cards are pruned.
+async function pruneEmptySportsSets() {
+  const removed = await db.run(
+    `DELETE FROM sets
+      WHERE game = 'sports'
+        AND NOT EXISTS (
+          SELECT 1 FROM card_cache cc
+           WHERE cc.game = 'sports' AND LOWER(cc.set_id) = LOWER(sets.id)
+        )`
+  );
+  await db.run(
+    `DELETE FROM set_listings
+      WHERE game = 'sports'
+        AND NOT EXISTS (
+          SELECT 1 FROM card_cache cc
+           WHERE cc.game = 'sports' AND LOWER(cc.set_id) = LOWER(set_listings.set_id)
+        )`
+  );
+  await db.run(
+    `UPDATE sets
+        SET total = (SELECT COUNT(*) FROM card_cache cc WHERE cc.game = 'sports' AND LOWER(cc.set_id) = LOWER(sets.id)),
+            printed_total = (SELECT COUNT(*) FROM card_cache cc WHERE cc.game = 'sports' AND LOWER(cc.set_id) = LOWER(sets.id))
+      WHERE game = 'sports'`
+  );
+  return removed?.changes || 0;
+}
+
+// List all sports sets with owned vs missing card counts so the user can clean
+// up stray auto-added sets or trim unwanted checklist rows.
+router.get('/sets', async (req, res) => {
+  try {
+    await pruneEmptySportsSets();
+    const rows = await db.all(
+      `SELECT cc.set_id AS id,
+              COALESCE(MAX(s.name), MAX(cc.set_name), cc.set_id) AS name,
+              COALESCE(MAX(s.series), MAX(cc.supertype), 'Sports') AS series,
+              COUNT(DISTINCT cc.id) AS total,
+              COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN cc.id END) AS owned
+         FROM card_cache cc
+         LEFT JOIN sets s ON s.game = 'sports' AND LOWER(s.id) = LOWER(cc.set_id)
+         LEFT JOIN collection c ON c.card_id = cc.id AND c.user_id = ? AND c.list_type = 'collection'
+        WHERE cc.game = 'sports' AND COALESCE(cc.set_id, '') <> ''
+        GROUP BY LOWER(cc.set_id)
+        ORDER BY name ASC`,
+      [req.user.id]
+    );
+    res.json(rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      series: r.series,
+      total: Number(r.total) || 0,
+      owned: Number(r.owned) || 0,
+      unowned: Math.max(0, (Number(r.total) || 0) - (Number(r.owned) || 0)),
+    })));
+  } catch (err) {
+    console.error('List sports sets failed:', err.message);
+    res.status(500).json({ error: 'Failed to list sports sets.' });
+  }
+});
+
+// List individual cards in one sports set with owned count for per-card cleanup.
+router.get('/sets/:setId/cards', async (req, res) => {
+  try {
+    const setId = cleanText(req.params.setId, 80);
+    const rows = await db.all(
+      `SELECT cc.id, cc.name, cc.number, cc.rarity, cc.image_url,
+              COUNT(c.id) AS owned
+         FROM card_cache cc
+         LEFT JOIN collection c ON c.card_id = cc.id AND c.user_id = ? AND c.list_type = 'collection'
+        WHERE cc.game = 'sports' AND LOWER(cc.set_id) = LOWER(?)
+        GROUP BY cc.id`,
+      [req.user.id, setId]
+    );
+    rows.sort((a, b) => String(a.number || '').localeCompare(String(b.number || ''), undefined, { numeric: true, sensitivity: 'base' }));
+    res.json(rows.map(r => ({ ...r, owned: Number(r.owned) || 0 })));
+  } catch (err) {
+    console.error('List sports set cards failed:', err.message);
+    res.status(500).json({ error: 'Failed to list cards in set.' });
+  }
+});
+
+// Delete orphaned/unowned sports cards across all sets.
+// By default (`scans_only: true`) only deletes UUID-keyed scanned cards so
+// imported CSV checklists stay intact; pass `scans_only: false` to purge ALL
+// unowned sports cards across every set.
+router.post('/sets/cleanup', async (req, res) => {
+  try {
+    const scansOnly = req.body?.scans_only !== false;
+    const result = await db.withTransaction(async () => {
+      const scanFilter = scansOnly
+        ? `AND id GLOB 'sports-????????-????-????-????-????????????'`
+        : '';
+      const del = await db.run(
+        `DELETE FROM card_cache
+          WHERE game = 'sports'
+            ${scanFilter}
+            AND NOT EXISTS (SELECT 1 FROM collection c WHERE c.card_id = card_cache.id)
+            AND NOT EXISTS (SELECT 1 FROM card_list_items li WHERE li.card_id = card_cache.id)`
+      );
+      const setsRemoved = await pruneEmptySportsSets();
+      return { cards_removed: del?.changes || 0, sets_removed: setsRemoved };
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('Sports sets cleanup failed:', err.message);
+    res.status(500).json({ error: 'Failed to clean up sports sets.' });
+  }
+});
+
+// Delete all unowned cards in a specific sports set (and prune the set if empty).
+router.delete('/sets/:setId/unowned', async (req, res) => {
+  try {
+    const setId = cleanText(req.params.setId, 80);
+    const result = await db.withTransaction(async () => {
+      const del = await db.run(
+        `DELETE FROM card_cache
+          WHERE game = 'sports' AND LOWER(set_id) = LOWER(?)
+            AND NOT EXISTS (SELECT 1 FROM collection c WHERE c.card_id = card_cache.id)
+            AND NOT EXISTS (SELECT 1 FROM card_list_items li WHERE li.card_id = card_cache.id)`,
+        [setId]
+      );
+      const setsRemoved = await pruneEmptySportsSets();
+      return { cards_removed: del?.changes || 0, sets_removed: setsRemoved };
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('Delete unowned sports set cards failed:', err.message);
+    res.status(500).json({ error: 'Failed to remove missing cards from set.' });
+  }
+});
+
+// Delete a sports set when no collection rows reference it.
+router.delete('/sets/:setId', async (req, res) => {
+  try {
+    const setId = cleanText(req.params.setId, 80);
+    const owned = await db.get(
+      `SELECT COUNT(*) AS n
+         FROM collection c JOIN card_cache cc ON cc.id = c.card_id
+        WHERE cc.game = 'sports' AND LOWER(cc.set_id) = LOWER(?)`,
+      [setId]
+    );
+    if (owned && owned.n > 0) {
+      return res.status(409).json({
+        error: `This set still has ${owned.n} owned card(s) in collection. Remove them first or use "Remove Missing" instead.`,
+      });
+    }
+    const result = await db.withTransaction(async () => {
+      const del = await db.run(
+        `DELETE FROM card_cache WHERE game = 'sports' AND LOWER(set_id) = LOWER(?)`,
+        [setId]
+      );
+      const setsRemoved = await pruneEmptySportsSets();
+      return { cards_removed: del?.changes || 0, sets_removed: setsRemoved };
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('Delete sports set failed:', err.message);
+    res.status(500).json({ error: 'Failed to delete sports set.' });
+  }
+});
+
+// Delete a single unowned sports card from card_cache (so it no longer shows as Missing in Browse).
+router.delete('/cards/:cardId', async (req, res) => {
+  try {
+    const cardId = cleanText(req.params.cardId, 128);
+    const card = await db.get(`SELECT id FROM card_cache WHERE id = ? AND game = 'sports'`, [cardId]);
+    if (!card) return res.status(404).json({ error: 'Sports card not found.' });
+    const owned = await db.get(`SELECT COUNT(*) AS n FROM collection WHERE card_id = ?`, [cardId]);
+    if (owned && owned.n > 0) {
+      return res.status(409).json({ error: 'Cannot remove a card that is still in a collection.' });
+    }
+    await db.withTransaction(async () => {
+      await db.run(`DELETE FROM card_cache WHERE id = ? AND game = 'sports'`, [cardId]);
+      await pruneEmptySportsSets();
+    });
+    res.json({ deleted: cardId });
+  } catch (err) {
+    console.error('Delete sports cache card failed:', err.message);
+    res.status(500).json({ error: 'Failed to remove sports card.' });
+  }
+});
+
 module.exports = router;
