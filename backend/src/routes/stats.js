@@ -189,6 +189,7 @@ router.get('/stats', async (req, res) => {
     let value30dAgo = 0, valueNowFor30d = 0;
 
     const typeCounts = {};
+    const gameCounts = {};
     const rarityCounts = {};
     const setCounts = {};
     const locationCounts = {};
@@ -241,6 +242,8 @@ router.get('/stats', async (req, res) => {
 
       // Type breakdown, bucketed the way the Prometheus metrics bucket it.
       for (const t of typeBuckets(row)) typeCounts[t] = (typeCounts[t] || 0) + qty;
+      const g = row.game || 'pokemon';
+      gameCounts[g] = (gameCounts[g] || 0) + qty;
 
       // Rarity
       const rarity = row.rarity || 'Unknown';
@@ -364,7 +367,8 @@ router.get('/stats', async (req, res) => {
         change1y: { available: false, abs: null, pct: null },
         change5y: { available: false, abs: null, pct: null }
       },
-      types: Object.keys(typeCounts).map(name => ({ name, value: typeCounts[name] })),
+      types: Object.keys(typeCounts).map(name => ({ name, value: typeCounts[name] })).sort((a, b) => b.value - a.value),
+      games: Object.keys(gameCounts).map(name => ({ name, value: gameCounts[name] })).sort((a, b) => b.value - a.value),
       rarities: Object.keys(rarityCounts).map(name => ({ name, value: rarityCounts[name] })),
       sets: Object.keys(setCounts).map(id => ({
         id,

@@ -15,7 +15,20 @@ export const CHART_PALETTE = [
 // slice on these charts (routes/stats.js), which that per-colour table has no
 // entry for. Names are matched without regard to case.
 const TYPE_CHART_COLORS = Object.fromEntries(
-  Object.entries({ ...CARD_COLORS, Land: '#d97706' }).map(([name, color]) => [name.toLowerCase(), color])
+  Object.entries({
+    ...CARD_COLORS,
+    Land: '#d97706',
+    Multicolor: '#eab308',
+    Trainer: '#38bdf8',
+    Energy: '#a3e635',
+    Vigilance: '#3b82f6',
+    Command: '#22c55e',
+    Aggression: '#ef4444',
+    Cunning: '#f59e0b',
+    Heroism: '#e2e8f0',
+    Villainy: '#475569',
+    Neutral: '#94a3b8',
+  }).map(([name, color]) => [name.toLowerCase(), color])
 );
 
 export function typeChartColor(name, index) {

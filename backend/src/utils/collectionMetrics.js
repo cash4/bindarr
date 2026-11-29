@@ -29,6 +29,14 @@ const BASIC_LAND_WORDS = ['Plains', 'Island', 'Swamp', 'Mountain', 'Forest', 'La
 // The type buckets a card counts under in the type breakdowns: its types (energy
 // types, inks, domains; colours for Magic), every Magic land as Land whatever its
 // colours, and a card with no type as Colorless.
+const SWU_ALIGNMENTS = new Set(['Heroism', 'Villainy']);
+
+// Each card contributes to ONE bucket so distribution slices sum cleanly to 100%:
+//   · Magic: Land, Multicolor (2+ colors), its single color, or Colorless.
+//   · Pokémon: its Energy type, or Trainer / Energy when untyped (not Colorless).
+//   · SWU: its primary color aspect (Vigilance/Command/Aggression/Cunning) over
+//     Heroism/Villainy alignment, else its first aspect or Neutral.
+//   · Other games: Multicolor (2+), its single type/ink/domain, or Colorless.
 function typeBuckets({ game, types, subtypes, supertype }) {
   const cardTypes = list(types);
   const subs = list(subtypes);
@@ -36,8 +44,21 @@ function typeBuckets({ game, types, subtypes, supertype }) {
     const isLand = subs.includes('Land') || supertype === 'Land'
       || (cardTypes.length === 0 && subs.some(type => BASIC_LAND_WORDS.includes(type)));
     if (isLand) return ['Land'];
+    if (cardTypes.length > 1) return ['Multicolor'];
+    return cardTypes.length ? [cardTypes[0]] : ['Colorless'];
   }
-  return cardTypes.length ? cardTypes : ['Colorless'];
+  if (game === 'pokemon') {
+    if (cardTypes.length) return [cardTypes[0]];
+    if (supertype === 'Trainer' || supertype === 'Energy') return [supertype];
+    return ['Colorless'];
+  }
+  if (game === 'swu') {
+    if (!cardTypes.length) return ['Neutral'];
+    const primary = cardTypes.find(t => !SWU_ALIGNMENTS.has(t));
+    return [primary || cardTypes[0]];
+  }
+  if (cardTypes.length > 1) return ['Multicolor'];
+  return cardTypes.length ? [cardTypes[0]] : ['Colorless'];
 }
 
 // The newest ECB rates, read through the database the caller handed in (the same

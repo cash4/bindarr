@@ -127,14 +127,27 @@ function Dashboard({ active = true, statsTrigger, onNavigate, onOpenSet, setSele
     );
   }
 
-  const { summary, types, rarities, sets, topValuable, recentAdditions = [], setProgress } = stats;
+  const { summary, types, games = [], rarities, sets, topValuable, recentAdditions = [], setProgress } = stats;
 
-  // Each type in its card-category colour (utils/dashboardColors), or a distinct
-  // palette colour by index so slices are never all the same gray.
-  const typeChartData = types.map((t, i) => {
-    const fill = typeChartColor(t.name, i);
-    return { name: t.name, value: t.value, color: fill, fill };
-  });
+  // In "All Games" view, show Collection by Game instead of mixing Pokémon
+  // energy types, Magic colors, and SWU aspects in one donut.
+  const showByGame = gameFilter === '' && games.length > 0;
+  const typeChartData = showByGame
+    ? games.map((g, i) => {
+        const fill = CHART_PALETTE[i % CHART_PALETTE.length];
+        return { name: gameLabel(g.name), value: g.value, color: fill, fill };
+      })
+    : types.map((t, i) => {
+        const fill = typeChartColor(t.name, i);
+        return { name: t.name, value: t.value, color: fill, fill };
+      });
+  const distributionTitleKey = showByGame
+    ? 'dash.gameDistribution'
+    : gameFilter === 'mtg' ? 'dash.colorDistribution'
+    : gameFilter === 'riftbound' ? 'dash.domainDistribution'
+    : gameFilter === 'swu' ? 'dash.aspectDistribution'
+    : gameFilter === 'lorcana' ? 'dash.inkDistribution'
+    : 'dash.typeDistribution';
   const rarityChartData = rarities.map((r, i) => ({ ...r, fill: CHART_PALETTE[i % CHART_PALETTE.length] }));
 
   // What the money on this page is in. `valueCurrency` is the display currency
@@ -317,9 +330,9 @@ function Dashboard({ active = true, statsTrigger, onNavigate, onOpenSet, setSele
 
           {/* minmax(0, …) for the same reason as .dashboard-details. */}
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1.5rem' }}>
-            {/* Type Distribution Donut Chart */}
+            {/* Type / Game Distribution Donut Chart */}
             <div className="glass-panel">
-              <h3 className="chart-title">{t(gameFilter === 'mtg' ? 'dash.colorDistribution' : gameFilter === 'riftbound' ? 'dash.domainDistribution' : 'dash.typeDistribution')}</h3>
+              <h3 className="chart-title">{t(distributionTitleKey)}</h3>
               {gameFilter === 'riftbound' && <RiotNotice style={{ margin: '0 0 0.5rem' }} />}
               <div className="chart-container" style={{ height: '220px' }}>
                 {typeChartData.length === 0 ? (
