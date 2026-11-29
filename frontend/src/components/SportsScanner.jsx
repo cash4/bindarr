@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
-import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info } from 'lucide-react';
+import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info, ScanLine, FileImage } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 import { isGameEnabled } from '../utils/games';
+import SportsLiveScanner from './SportsLiveScanner';
 
 const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
 const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
@@ -150,8 +151,9 @@ function PhotoSlot({ label, hint, image, onPick, onClear, disabled }) {
   );
 }
 
-export default function SportsScanner({ onAddSuccess, showToast }) {
+export default function SportsScanner({ active = true, onAddSuccess, showToast }) {
   const { t } = useT();
+  const [entryMode, setEntryMode] = useState('live'); // 'live' | 'manual'
   const [status, setStatus] = useState(null);
   const [frontImage, setFrontImage] = useState('');
   const [backImage, setBackImage] = useState('');
@@ -283,7 +285,32 @@ export default function SportsScanner({ onAddSuccess, showToast }) {
         </div>
       )}
 
-      <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+      <div className="sub-nav-tabs" role="group" style={{ maxWidth: '420px', margin: '0 auto', width: '100%' }}>
+        <button
+          type="button"
+          aria-pressed={entryMode === 'live'}
+          className={`sub-nav-tab ${entryMode === 'live' ? 'active' : ''}`}
+          onClick={() => setEntryMode('live')}
+        >
+          <ScanLine size={16} />
+          <span>{t('sports.modeLive')}</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={entryMode === 'manual'}
+          className={`sub-nav-tab ${entryMode === 'manual' ? 'active' : ''}`}
+          onClick={() => setEntryMode('manual')}
+        >
+          <FileImage size={16} />
+          <span>{t('sports.modeManual')}</span>
+        </button>
+      </div>
+
+      {entryMode === 'live' ? (
+        active ? <SportsLiveScanner status={status} onAddSuccess={onAddSuccess} showToast={showToast} /> : null
+      ) : (
+        <>
+          <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.photosTitle')}</h3>
@@ -601,24 +628,26 @@ export default function SportsScanner({ onAddSuccess, showToast }) {
         </div>
       </form>
 
-      {recent.length > 0 && (
-        <div className="glass-panel" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-strong)' }}>
-            <CheckCircle2 size={15} style={{ color: '#22c55e' }} />
-            <span>{t('sports.recentTitle')}</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-            {recent.map((c) => (
-              <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                {c.image_url && (
-                  <img src={c.image_url} alt={c.name} style={{ width: '28px', height: '38px', objectFit: 'cover', borderRadius: '4px' }} />
-                )}
-                <span style={{ color: 'var(--text-strong)', fontWeight: 500 }}>{c.name}</span>
-                <span>{c.set_name}{c.number ? ` #${c.number}` : ''}</span>
+          {recent.length > 0 && (
+            <div className="glass-panel" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-strong)' }}>
+                <CheckCircle2 size={15} style={{ color: '#22c55e' }} />
+                <span>{t('sports.recentTitle')}</span>
               </div>
-            ))}
-          </div>
-        </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                {recent.map((c) => (
+                  <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                    {c.image_url && (
+                      <img src={c.image_url} alt={c.name} style={{ width: '28px', height: '38px', objectFit: 'cover', borderRadius: '4px' }} />
+                    )}
+                    <span style={{ color: 'var(--text-strong)', fontWeight: 500 }}>{c.name}</span>
+                    <span>{c.set_name}{c.number ? ` #${c.number}` : ''}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

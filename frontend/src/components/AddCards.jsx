@@ -196,7 +196,7 @@ function AddCards({
             ))}
             {mode === 'search' && <CardSearch onAddSuccess={onAddSuccess} onDataChanged={onDataChanged} showToast={showToast} setActiveTab={setActiveTab} />}
             {mode === 'slab' && <SlabLookup onAddSuccess={onAddSuccess} showToast={showToast} />}
-            {mode === 'sports' && !deviceMode && <SportsScanner onAddSuccess={onAddSuccess} showToast={showToast} />}
+            {mode === 'sports' && !deviceMode && <SportsScanner active={active} onAddSuccess={onAddSuccess} showToast={showToast} />}
           </div>
         </>
       ) : (

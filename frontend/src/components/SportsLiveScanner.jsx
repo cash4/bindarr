@@ -1,0 +1,1048 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Camera, RefreshCw, AlertTriangle, X, Zap, ZapOff, SwitchCamera,
+  Sparkles, Layers, FlipHorizontal, CheckCircle2, ArrowRight, ArrowLeftRight,
+  Pause, Play, Trash2, Plus,
+} from 'lucide-react';
+import { useT } from '../utils/i18n';
+import { onActivateKey } from '../utils/a11y';
+import { nextCamera } from '../utils/cameraPick';
+import { sendJson } from '../utils/request';
+import { useCameraStream } from './scanner/useCameraStream';
+import { useScanPipeline } from './scanner/useScanPipeline';
+import { useGuideGesture } from './scanner/useGuideGesture';
+import { useStableCallback } from '../utils/useStableCallback';
+import { buildFramedCanvas as frameCanvas, localDewarpCard } from './scanner/scanFrame';
+import { DetectOutline, AutoStatePill } from './scanner/LiveOverlays';
+
+const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
+const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
+const PRINTINGS = ['Normal', 'Holofoil', 'Reverse Holofoil', 'Foil', 'Etched Foil'];
+const GRADERS = ['Raw', 'PSA', 'BGS', 'CGC', 'SGC', 'TAG'];
+
+let nextItemId = 1;
+const uid = () => `sp-${Date.now()}-${nextItemId++}`;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
+  const { t } = useT();
+
+  // Capture mode: 'single' (Front -> Flip -> Back) or 'stack' (All Fronts -> All Backs)
+  const [captureMode, setCaptureMode] = useState('single');
+  const [autoAdd, setAutoAdd] = useState(true);
+  const [autoScan, setAutoScan] = useState(true);
+  const [scanFlash, setScanFlash] = useState(null);
+
+  // Single-card state
+  const [pendingFront, setPendingFront] = useState(null); // cropped data URL
+
+  // Stack mode state
+  const [stackPhase, setStackPhase] = useState('fronts'); // 'fronts' | 'backs' | 'pair'
+  const [stackOrder, setStackOrder] = useState('reverse'); // 'reverse' (flipped pile) | 'same'
+  const [stackFronts, setStackFronts] = useState([]); // [{ id, image }]
+  const [stackBacks, setStackBacks] = useState([]); // [{ id, image }]
+
+  // Background Gemini identification queue & review/recent lists
+  const [queue, setQueue] = useState([]); // [{ id, frontImage, backImage }]
+  const [processingId, setProcessingId] = useState(null);
+  const [reviewItems, setReviewItems] = useState([]); // [{ id, frontImage, backImage, card, error }]
+  const [activeReviewId, setActiveReviewId] = useState(null);
+  const [reviewForm, setReviewForm] = useState(null);
+  const [savingReview, setSavingReview] = useState(false);
+  const [recent, setRecent] = useState([]);
+
+  const guide = useGuideGesture();
+  const dewarpCanvasRef = useRef(null);
+  const beepCtxRef = useRef(null);
+  const handleCaptureRef = useRef(null);
+  const loadingRef = useRef(false);
+  const captureBlockedRef = useRef(false);
+  const resolvedDupIdRef = useRef(null);
+
+  // Mirror state in refs for the camera auto-capture callback
+  const captureModeRef = useRef(captureMode);
+  captureModeRef.current = captureMode;
+  const pendingFrontRef = useRef(pendingFront);
+  pendingFrontRef.current = pendingFront;
+  const stackPhaseRef = useRef(stackPhase);
+  stackPhaseRef.current = stackPhase;
+  const stackFrontsLenRef = useRef(stackFronts.length);
+  stackFrontsLenRef.current = stackFronts.length;
+  const stackBacksLenRef = useRef(stackBacks.length);
+  stackBacksLenRef.current = stackBacks.length;
+  const autoAddRef = useRef(autoAdd);
+  autoAddRef.current = autoAdd;
+
+  // Pause auto-capture while viewing the Pair Check screen
+  captureBlockedRef.current = captureMode === 'stack' && stackPhase === 'pair';
+
+  const beepCtx = () => {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    const ctx = beepCtxRef.current || (beepCtxRef.current = new AC());
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    return ctx;
+  };
+
+  useEffect(() => {
+    const holder = beepCtxRef;
+    return () => {
+      const ctx = holder.current;
+      holder.current = null;
+      if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
+    };
+  }, []);
+
+  const signal = useCallback((type) => {
+    setScanFlash(type);
+    setTimeout(() => setScanFlash(null), type === 'capture' ? 350 : 900);
+    if (type === 'capture' && navigator.vibrate) navigator.vibrate(25);
+    try {
+      const ctx = beepCtx();
+      if (!ctx) return;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type === 'capture' ? 'square' : 'sine';
+      osc.frequency.value = type === 'done' ? 880 : (type === 'error' ? 300 : 660);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.09);
+    } catch {
+      // Ignore audio errors when blocked by autoplay policy.
+    }
+  }, []);
+
+  const {
+    cameraActive, cameraErrorKey, isTorchOn, videoInputs, activeCameraId,
+    videoRef, startCamera, stopCamera, switchCamera, toggleTorch, cameraLabel,
+  } = useCameraStream({
+    showToast,
+    t,
+    onBeforeOpen: () => { beepCtx(); },
+  });
+
+  const buildFramedCanvas = useCallback((video, guideEl, maxW = 0, target = null, square = false) => (
+    frameCanvas(video, guideEl, { angle: guide.guideAngle, scale: guide.guideScale }, maxW, target, square)
+  ), [guide.guideAngle, guide.guideScale]);
+
+  const {
+    detectQuadStore, autoStateStore, detectorDown,
+    autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
+    sawSlide, slideSettled, lastCaptureAt, autoScanRef, refreshAutoState,
+  } = useScanPipeline({
+    cameraActive, autoScan, videoRef, buildFramedCanvas,
+    handleCaptureRef, loadingRef, captureBlockedRef, resolvedDupIdRef, t,
+  });
+  autoScanRef.current = autoScan;
+
+  const rearmFromPill = useStableCallback(() => {
+    autoArmed.current = true;
+    capturedQuad.current = null;
+    refreshAutoState();
+  });
+
+  const enqueuePair = useCallback((frontImage, backImage = null) => {
+    setQueue((prev) => [...prev, { id: uid(), frontImage, backImage }]);
+  }, []);
+
+  // Capture current card from camera, perspective-cropped tightly to JUST the card.
+  const captureCurrentCard = useCallback(() => {
+    const v = videoRef.current;
+    const guideEl = document.querySelector('.scan-card-guide');
+    if (!v?.videoWidth || !guideEl) return;
+
+    const fullCanvas = buildFramedCanvas(v, guideEl, 0);
+    if (!fullCanvas) return;
+
+    // Perspective-warp the detected 4 corners to a straight, card-only rectangle
+    // (750x1050 portrait or 1050x750 landscape). Fall back to guide crop if no quad.
+    const quad = lastRawQuad.current;
+    const cropped = (quad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef))
+      || fullCanvas.toDataURL('image/jpeg', 0.9);
+
+    // Disarm auto-capture until card slides out or flips
+    autoArmed.current = false;
+    lastCaptureAt.current = Date.now();
+    capturedQuad.current = quad ? quad.map(p => ({ ...p })) : null;
+    capturedSig.current = lastSig.current;
+    changedFrames.current = 0;
+    sawSlide.current = false;
+    slideSettled.current = 0;
+    refreshAutoState();
+
+    signal('capture');
+
+    if (captureModeRef.current === 'single') {
+      if (!pendingFrontRef.current) {
+        setPendingFront(cropped);
+      } else {
+        const front = pendingFrontRef.current;
+        setPendingFront(null);
+        enqueuePair(front, cropped);
+        signal('done');
+      }
+      return;
+    }
+
+    // Stack mode
+    if (stackPhaseRef.current === 'fronts') {
+      setStackFronts((prev) => [...prev, { id: uid(), image: cropped }]);
+    } else if (stackPhaseRef.current === 'backs') {
+      setStackBacks((prev) => {
+        const next = [...prev, { id: uid(), image: cropped }];
+        if (next.length >= stackFrontsLenRef.current && stackFrontsLenRef.current > 0) {
+          setStackPhase('pair');
+          signal('done');
+        }
+        return next;
+      });
+    }
+  }, [
+    videoRef, buildFramedCanvas, lastRawQuad, autoArmed, lastCaptureAt,
+    capturedQuad, capturedSig, lastSig, changedFrames, sawSlide, slideSettled,
+    refreshAutoState, signal, enqueuePair,
+  ]);
+
+  handleCaptureRef.current = captureCurrentCard;
+
+  // Background sequential Gemini worker with automatic 429 retry/backoff.
+  useEffect(() => {
+    if (processingId || queue.length === 0) return;
+    let cancelled = false;
+    const item = queue[0];
+    setProcessingId(item.id);
+
+    (async () => {
+      try {
+        let data = null;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const resp = await sendJson('/api/sports/identify', 'POST', {
+              frontImage: item.frontImage,
+              backImage: item.backImage || undefined,
+            });
+            data = resp.data;
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (err.status === 429 && attempt < 2) {
+              await sleep(4000 * (attempt + 1));
+              if (cancelled) return;
+              continue;
+            }
+            break;
+          }
+        }
+        if (cancelled) return;
+
+        if (lastErr || !data?.card) {
+          setReviewItems((prev) => [...prev, {
+            id: item.id,
+            frontImage: item.frontImage,
+            backImage: item.backImage,
+            card: { sport: 'Baseball', player: '', parallel: 'Base', confidence: 'low', front_back_match: true },
+            error: lastErr?.message || t('sports.errIdentify'),
+          }]);
+          return;
+        }
+
+        const c = data.card;
+        const canAutoAdd = autoAddRef.current
+          && c.confidence === 'high'
+          && c.front_back_match !== false
+          && !!c.player;
+
+        if (canAutoAdd) {
+          try {
+            const { data: saved } = await sendJson('/api/sports/cards', 'POST', {
+              ...c,
+              quantity: 1,
+              condition: 'Near Mint',
+              printing: c.parallel && c.parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
+              grader: 'Raw',
+              frontImage: item.frontImage,
+              backImage: item.backImage || undefined,
+            });
+            if (cancelled) return;
+            setRecent((prev) => [saved.card, ...prev].slice(0, 12));
+            showToast && showToast(t('sports.autoAddedToast', { name: saved.card?.name || c.player }));
+            onAddSuccess && onAddSuccess();
+            return;
+          } catch (saveErr) {
+            if (cancelled) return;
+            setReviewItems((prev) => [...prev, {
+              id: item.id,
+              frontImage: item.frontImage,
+              backImage: item.backImage,
+              card: c,
+              error: saveErr.message || t('sports.errSave'),
+            }]);
+            return;
+          }
+        }
+
+        // Needs validation (medium/low confidence, front/back mismatch, or auto-add off)
+        setReviewItems((prev) => [...prev, {
+          id: item.id,
+          frontImage: item.frontImage,
+          backImage: item.backImage,
+          card: c,
+          error: '',
+        }]);
+      } finally {
+        if (!cancelled) {
+          setQueue((prev) => prev.slice(1));
+          setProcessingId(null);
+        }
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [queue, processingId, onAddSuccess, showToast, t]);
+
+  // Open a review item into the editable form
+  const openReview = (item) => {
+    const c = item.card || {};
+    const parallel = c.parallel || 'Base';
+    setActiveReviewId(item.id);
+    setReviewForm({
+      sport: SPORTS.includes(c.sport) ? c.sport : 'Baseball',
+      player: c.player || '',
+      year: c.year || '',
+      brand: c.brand || '',
+      set_name: c.set_name || '',
+      number: c.number || '',
+      team: c.team || '',
+      parallel,
+      serial_number: c.serial_number || '',
+      is_rookie: !!c.is_rookie,
+      is_auto: !!c.is_auto,
+      is_relic: !!c.is_relic,
+      quantity: 1,
+      condition: 'Near Mint',
+      printing: parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
+      purchase_price: '',
+      market_value: '',
+      grader: 'Raw',
+      grade: '',
+      cert_number: '',
+      notes: c.notes || '',
+      frontImage: item.frontImage,
+      backImage: item.backImage || '',
+    });
+  };
+
+  const dismissReview = (id) => {
+    setReviewItems((prev) => prev.filter((r) => r.id !== id));
+    if (activeReviewId === id) {
+      setActiveReviewId(null);
+      setReviewForm(null);
+    }
+  };
+
+  const confirmReview = async (e) => {
+    e.preventDefault();
+    if (!reviewForm || !reviewForm.player.trim()) return;
+    setSavingReview(true);
+    try {
+      const { data: saved } = await sendJson('/api/sports/cards', 'POST', {
+        ...reviewForm,
+        quantity: Number(reviewForm.quantity) || 1,
+        purchase_price: reviewForm.purchase_price === '' ? 0 : Number(reviewForm.purchase_price),
+        market_value: reviewForm.market_value === '' ? null : Number(reviewForm.market_value),
+        grade: reviewForm.grader !== 'Raw' && reviewForm.grade !== '' ? Number(reviewForm.grade) : null,
+        frontImage: reviewForm.frontImage || undefined,
+        backImage: reviewForm.backImage || undefined,
+      });
+      setRecent((prev) => [saved.card, ...prev].slice(0, 12));
+      showToast && showToast(t('sports.addedToast', { name: saved.card?.name || reviewForm.player }));
+      onAddSuccess && onAddSuccess();
+      dismissReview(activeReviewId);
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.errSave'));
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
+  // Compute paired rows for Stack Mode
+  const orderedBacks = stackOrder === 'reverse' ? [...stackBacks].reverse() : stackBacks;
+  const pairCount = Math.max(stackFronts.length, orderedBacks.length);
+  const stackPairs = Array.from({ length: pairCount }, (_, idx) => ({
+    index: idx,
+    front: stackFronts[idx] || null,
+    back: orderedBacks[idx] || null,
+  }));
+  const countsMatch = stackFronts.length > 0 && stackFronts.length === stackBacks.length;
+
+  // Expected Front preview while scanning Backs in Stack Mode
+  const expectedFrontIndex = stackOrder === 'reverse'
+    ? stackFronts.length - 1 - stackBacks.length
+    : stackBacks.length;
+  const expectedFront = (captureMode === 'stack' && stackPhase === 'backs'
+    && expectedFrontIndex >= 0 && expectedFrontIndex < stackFronts.length)
+    ? stackFronts[expectedFrontIndex]
+    : null;
+
+  const submitStackPairs = (frontsOnly = false) => {
+    if (frontsOnly) {
+      stackFronts.forEach((f) => enqueuePair(f.image, null));
+    } else {
+      stackPairs.forEach((p) => {
+        if (p.front) enqueuePair(p.front.image, p.back?.image || null);
+      });
+    }
+    setStackFronts([]);
+    setStackBacks([]);
+    setStackPhase('fronts');
+  };
+
+  const activeReviewItem = reviewItems.find((r) => r.id === activeReviewId) || null;
+  const fieldLabelStyle = { display: 'block', fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.2rem' };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+      {/* Top control bar: Mode + Auto-add + Queue status */}
+      <div className="glass-panel" style={{ padding: '0.85rem 1rem', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`btn ${captureMode === 'single' ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ fontSize: '0.82rem', padding: '0.4rem 0.75rem' }}
+            onClick={() => { setCaptureMode('single'); setStackPhase('fronts'); }}
+          >
+            <FlipHorizontal size={15} />
+            <span>{t('sports.liveSingleMode')}</span>
+          </button>
+          <button
+            type="button"
+            className={`btn ${captureMode === 'stack' ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ fontSize: '0.82rem', padding: '0.4rem 0.75rem' }}
+            onClick={() => { setCaptureMode('stack'); setPendingFront(null); }}
+          >
+            <Layers size={15} />
+            <span>{t('sports.liveStackMode')}</span>
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-strong)' }}>
+            <input type="checkbox" checked={autoAdd} onChange={(e) => setAutoAdd(e.target.checked)} />
+            <span>{t('sports.autoAddHigh')}</span>
+          </label>
+          {queue.length > 0 && (
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+              padding: '0.2rem 0.55rem', borderRadius: '999px',
+              background: 'var(--bg-secondary)', border: '1px solid var(--border-subtle)',
+              color: 'var(--accent-yellow)', fontSize: '0.78rem',
+            }}>
+              <Sparkles size={13} />
+              <span>{t('sports.queueProcessing', { count: queue.length })}</span>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Prompt banner for current step */}
+      <div className="glass-panel" style={{ padding: '0.75rem 1rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem' }}>
+        {captureMode === 'single' ? (
+          pendingFront ? (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                <img src={pendingFront} alt="Front" style={{ width: '34px', height: '48px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--border-subtle)' }} />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--accent-yellow)' }}>{t('sports.flipForBackTitle')}</div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>{t('sports.flipForBackHint')}</div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: '0.78rem', padding: '0.35rem 0.65rem' }}
+                  disabled={!status?.configured}
+                  onClick={() => {
+                    const f = pendingFront;
+                    setPendingFront(null);
+                    enqueuePair(f, null);
+                  }}
+                >
+                  <Sparkles size={13} />
+                  <span>{t('sports.skipBackBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: '0.78rem', padding: '0.35rem 0.55rem' }}
+                  onClick={() => setPendingFront(null)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </>
+          ) : (
+            <div style={{ fontSize: '0.85rem', color: 'var(--text-strong)' }}>
+              {t('sports.slideFrontPrompt')}
+            </div>
+          )
+        ) : (
+          /* Stack Mode step banner */
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              {expectedFront && (
+                <img
+                  src={expectedFront.image}
+                  alt="Expected front"
+                  style={{ width: '40px', height: '56px', objectFit: 'cover', borderRadius: '5px', border: '2px solid var(--accent-yellow)' }}
+                />
+              )}
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-strong)' }}>
+                  {stackPhase === 'fronts' && t('sports.stackFrontsTitle', { count: stackFronts.length })}
+                  {stackPhase === 'backs' && t('sports.stackBacksTitle', { current: Math.min(stackBacks.length + 1, stackFronts.length), total: stackFronts.length })}
+                  {stackPhase === 'pair' && t('sports.stackPairTitle', { fronts: stackFronts.length, backs: stackBacks.length })}
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  {stackPhase === 'fronts' && t('sports.stackFrontsHint')}
+                  {stackPhase === 'backs' && t('sports.stackBacksHint', { index: expectedFrontIndex + 1 })}
+                  {stackPhase === 'pair' && (countsMatch ? t('sports.stackPairReady') : t('sports.stackPairMismatch'))}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              {stackPhase === 'fronts' && stackFronts.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ fontSize: '0.8rem', padding: '0.4rem 0.7rem' }}
+                    onClick={() => setStackPhase('backs')}
+                  >
+                    <span>{t('sports.nowScanBacks', { count: stackFronts.length })}</span>
+                    <ArrowRight size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: '0.8rem', padding: '0.4rem 0.7rem' }}
+                    disabled={!status?.configured}
+                    onClick={() => submitStackPairs(true)}
+                  >
+                    <Sparkles size={14} />
+                    <span>{t('sports.identifyFrontsOnly')}</span>
+                  </button>
+                </>
+              )}
+              {stackPhase === 'backs' && (
+                <>
+                  <select
+                    className="select-control"
+                    style={{ width: 'auto', fontSize: '0.78rem', padding: '0.32rem 0.55rem' }}
+                    value={stackOrder}
+                    onChange={(e) => setStackOrder(e.target.value)}
+                    aria-label={t('sports.stackOrderLabel')}
+                  >
+                    <option value="reverse">{t('sports.orderReverse')}</option>
+                    <option value="same">{t('sports.orderSame')}</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ fontSize: '0.8rem', padding: '0.4rem 0.7rem' }}
+                    onClick={() => setStackPhase('pair')}
+                  >
+                    <span>{t('sports.reviewPairsBtn')}</span>
+                  </button>
+                </>
+              )}
+              {stackPhase === 'pair' && (
+                <>
+                  <select
+                    className="select-control"
+                    style={{ width: 'auto', fontSize: '0.78rem', padding: '0.32rem 0.55rem' }}
+                    value={stackOrder}
+                    onChange={(e) => setStackOrder(e.target.value)}
+                    aria-label={t('sports.stackOrderLabel')}
+                  >
+                    <option value="reverse">{t('sports.orderReverse')}</option>
+                    <option value="same">{t('sports.orderSame')}</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: '0.8rem', padding: '0.4rem 0.65rem' }}
+                    onClick={() => setStackPhase('backs')}
+                  >
+                    <span>{t('sports.backToScanBacks')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ fontSize: '0.8rem', padding: '0.4rem 0.75rem' }}
+                    disabled={!status?.configured || stackFronts.length === 0}
+                    onClick={() => submitStackPairs(false)}
+                  >
+                    <Sparkles size={14} />
+                    <span>{t('sports.identifyStackBtn', { count: stackFronts.length })}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Camera Window (hidden on Stack Pair Check screen) */}
+      {!(captureMode === 'stack' && stackPhase === 'pair') && (
+        <div className="scanner-container" style={{ maxWidth: '520px', margin: '0 auto', width: '100%' }}>
+          {!cameraActive ? (
+            <div
+              className="camera-preview-wrapper"
+              style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+              role="button"
+              tabIndex={0}
+              onClick={startCamera}
+              onKeyDown={onActivateKey(startCamera)}
+            >
+              {cameraErrorKey ? (
+                <div style={{ textAlign: 'center', padding: '2rem' }}>
+                  <AlertTriangle size={44} style={{ color: 'var(--accent-yellow)', marginBottom: '0.8rem' }} />
+                  <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
+                    {t(cameraErrorKey, { origin: window.location.origin, port: window.location.port || '80' })}
+                  </p>
+                  <button type="button" className="btn btn-primary" onClick={startCamera}>
+                    <RefreshCw size={14} /> {t('scan.activateCamera')}
+                  </button>
+                </div>
+              ) : (
+                <div style={{ textAlign: 'center', padding: '2rem' }}>
+                  <Camera size={44} style={{ color: 'var(--accent-red)', marginBottom: '0.8rem', opacity: 0.85 }} />
+                  <p style={{ fontSize: '0.95rem', color: 'var(--text-primary)', marginBottom: '0.4rem' }}>{t('sports.liveReadyTitle')}</p>
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1.2rem' }}>{t('sports.liveReadyHint')}</p>
+                  <button type="button" className="btn btn-primary">{t('scan.activateCamera')}</button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              <div className="camera-preview-wrapper camera-active">
+                <video ref={videoRef} autoPlay playsInline muted className="camera-video" />
+
+                <button
+                  type="button"
+                  className={`btn ${isTorchOn ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{
+                    position: 'absolute', top: '1rem', right: '1rem', zIndex: 20,
+                    borderRadius: '50%', padding: '0.6rem', display: 'flex',
+                    alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                  }}
+                  onClick={(e) => { e.stopPropagation(); toggleTorch(); }}
+                  aria-label="Torch"
+                >
+                  {isTorchOn ? <Zap size={18} /> : <ZapOff size={18} />}
+                </button>
+
+                {videoInputs.length >= 2 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    title={t('scan.switchCamera')}
+                    aria-label={t('scan.switchCamera')}
+                    style={{
+                      position: 'absolute', top: 'calc(1rem + 46px)', right: '1rem', zIndex: 20,
+                      borderRadius: '50%', padding: '0.6rem', display: 'flex',
+                      alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const id = nextCamera(videoInputs, activeCameraId);
+                      const i = videoInputs.findIndex(d => d.deviceId === id);
+                      if (id) { switchCamera(id); showToast && showToast(cameraLabel(videoInputs[i], i)); }
+                    }}
+                  >
+                    <SwitchCamera size={18} />
+                  </button>
+                )}
+
+                {autoScan && <AutoStatePill store={autoStateStore} onRearm={rearmFromPill} />}
+                {scanFlash === 'capture' && <div className="scan-flash" />}
+
+                <div className="camera-overlay">
+                  <div
+                    className="scan-card-guide"
+                    onPointerDown={guide.onGuidePointerDown}
+                    onPointerMove={guide.onGuidePointerMove}
+                    onPointerUp={guide.onGuidePointerUp}
+                    onPointerCancel={guide.onGuidePointerUp}
+                    style={{
+                      pointerEvents: 'auto',
+                      cursor: 'move',
+                      touchAction: 'none',
+                      transform: `translate(${guide.guideOffset.x}px, ${guide.guideOffset.y}px) rotate(${guide.guideAngle}deg) scale(${guide.guideScale})`,
+                    }}
+                  >
+                    <DetectOutline store={detectQuadStore} />
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: '0.82rem' }}
+                  onClick={captureCurrentCard}
+                >
+                  <Camera size={15} />
+                  <span>{t('sports.captureNow')}</span>
+                </button>
+                {!detectorDown && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: '0.82rem' }}
+                    onClick={() => setAutoScan((a) => !a)}
+                  >
+                    {autoScan ? <Pause size={15} /> : <Play size={15} />}
+                    <span>{autoScan ? t('sports.pauseAuto') : t('sports.resumeAuto')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: '0.82rem' }}
+                  onClick={stopCamera}
+                >
+                  <X size={15} />
+                  <span>{t('sports.stopCamera')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Stack Mode Filmstrip while capturing fronts or backs */}
+      {captureMode === 'stack' && stackPhase !== 'pair' && (
+        (stackPhase === 'fronts' ? stackFronts : stackBacks).length > 0 && (
+          <div className="glass-panel" style={{ padding: '0.8rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              <span>
+                {stackPhase === 'fronts'
+                  ? t('sports.capturedFronts', { count: stackFronts.length })
+                  : t('sports.capturedBacks', { count: stackBacks.length, total: stackFronts.length })}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: '0.72rem', padding: '0.2rem 0.5rem' }}
+                onClick={() => (stackPhase === 'fronts' ? setStackFronts([]) : setStackBacks([]))}
+              >
+                <Trash2 size={12} />
+                <span>{t('sports.clearList')}</span>
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '0.25rem' }}>
+              {(stackPhase === 'fronts' ? stackFronts : stackBacks).map((item, idx) => (
+                <div key={item.id} style={{ position: 'relative', flexShrink: 0, textAlign: 'center' }}>
+                  <img
+                    src={item.image}
+                    alt={`#${idx + 1}`}
+                    style={{ width: '64px', height: '90px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--border-subtle)' }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={t('sports.clearPhoto')}
+                    onClick={() => {
+                      if (stackPhase === 'fronts') setStackFronts((prev) => prev.filter((x) => x.id !== item.id));
+                      else setStackBacks((prev) => prev.filter((x) => x.id !== item.id));
+                    }}
+                    style={{
+                      position: 'absolute', top: '-5px', right: '-5px',
+                      width: '20px', height: '20px', borderRadius: '50%',
+                      border: 'none', background: 'rgba(239,68,68,0.9)', color: '#fff',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>#{idx + 1}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )
+      )}
+
+      {/* Stack Mode Pair Check Screen */}
+      {captureMode === 'stack' && stackPhase === 'pair' && (
+        <div className="glass-panel" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          {!countsMatch && (
+            <div style={{
+              padding: '0.65rem 0.85rem', borderRadius: '8px',
+              background: 'rgba(251, 191, 36, 0.14)', border: '1px solid rgba(251, 191, 36, 0.4)',
+              color: 'var(--text-strong)', fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '0.5rem',
+            }}>
+              <AlertTriangle size={16} style={{ color: 'var(--accent-yellow)', flexShrink: 0 }} />
+              <span>{t('sports.countMismatchWarning', { fronts: stackFronts.length, backs: stackBacks.length })}</span>
+            </div>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: '0.65rem' }}>
+            {stackPairs.map((pair) => (
+              <div key={pair.index} style={{
+                padding: '0.55rem', borderRadius: '8px', background: 'var(--bg-secondary)',
+                border: `1px solid ${pair.front && pair.back ? 'var(--border-subtle)' : 'rgba(251, 191, 36, 0.6)'}`,
+                display: 'flex', flexDirection: 'column', gap: '0.4rem',
+              }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--text-secondary)' }}>#{pair.index + 1}</div>
+                <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'center' }}>
+                  {pair.front ? (
+                    <div style={{ position: 'relative' }}>
+                      <img src={pair.front.image} alt="Front" style={{ width: '72px', height: '100px', objectFit: 'cover', borderRadius: '5px' }} />
+                      <button
+                        type="button"
+                        aria-label={t('sports.clearPhoto')}
+                        onClick={() => setStackFronts((prev) => prev.filter((x) => x.id !== pair.front.id))}
+                        style={{
+                          position: 'absolute', top: '-4px', right: '-4px', width: '18px', height: '18px',
+                          borderRadius: '50%', border: 'none', background: 'rgba(239,68,68,0.9)', color: '#fff',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                        }}
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ width: '72px', height: '100px', borderRadius: '5px', border: '1px dashed var(--border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                      {t('sports.missingSide')}
+                    </div>
+                  )}
+                  {pair.back ? (
+                    <div style={{ position: 'relative' }}>
+                      <img src={pair.back.image} alt="Back" style={{ width: '72px', height: '100px', objectFit: 'cover', borderRadius: '5px' }} />
+                      <button
+                        type="button"
+                        aria-label={t('sports.clearPhoto')}
+                        onClick={() => setStackBacks((prev) => prev.filter((x) => x.id !== pair.back.id))}
+                        style={{
+                          position: 'absolute', top: '-4px', right: '-4px', width: '18px', height: '18px',
+                          borderRadius: '50%', border: 'none', background: 'rgba(239,68,68,0.9)', color: '#fff',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                        }}
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ width: '72px', height: '100px', borderRadius: '5px', border: '1px dashed var(--border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                      {t('sports.missingSide')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Needs Review Queue */}
+      {reviewItems.length > 0 && (
+        <div className="glass-panel" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', border: '1px solid rgba(251, 191, 36, 0.45)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 600, fontSize: '0.92rem', color: 'var(--accent-yellow)' }}>
+              <AlertTriangle size={16} />
+              <span>{t('sports.needsReviewTitle', { count: reviewItems.length })}</span>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            {reviewItems.map((item) => {
+              const isMismatch = item.card?.front_back_match === false;
+              const isOpen = activeReviewId === item.id;
+              return (
+                <div key={item.id} style={{ padding: '0.65rem', borderRadius: '8px', background: 'var(--bg-secondary)', border: `1px solid ${isMismatch ? 'rgba(239,68,68,0.55)' : 'var(--border-subtle)'}` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.65rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <img src={item.frontImage} alt="Front" style={{ width: '36px', height: '50px', objectFit: 'cover', borderRadius: '4px' }} />
+                      {item.backImage && (
+                        <img src={item.backImage} alt="Back" style={{ width: '36px', height: '50px', objectFit: 'cover', borderRadius: '4px' }} />
+                      )}
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: '0.86rem', color: 'var(--text-strong)' }}>
+                          {item.card?.player || t('sports.unknownPlayer')}
+                          {item.card?.set_name ? ` — ${item.card.set_name}` : ''}
+                          {item.card?.number ? ` #${item.card.number}` : ''}
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: isMismatch || item.error ? '#f87171' : 'var(--text-secondary)' }}>
+                          {isMismatch
+                            ? (item.card.mismatch_reason || t('sports.mismatchWarning'))
+                            : (item.error || t('sports.confidence', { level: item.card?.confidence || 'low' }))}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.35rem' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ fontSize: '0.78rem', padding: '0.32rem 0.65rem' }}
+                        onClick={() => (isOpen ? (setActiveReviewId(null), setReviewForm(null)) : openReview(item))}
+                      >
+                        <span>{isOpen ? t('sports.closeReview') : t('sports.reviewBtn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ fontSize: '0.78rem', padding: '0.32rem 0.5rem' }}
+                        onClick={() => dismissReview(item.id)}
+                        aria-label={t('sports.discardBtn')}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isOpen && activeReviewItem && reviewForm && (
+                    <form onSubmit={confirmReview} style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
+                      <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <img src={reviewForm.frontImage} alt="Front" style={{ maxHeight: '140px', borderRadius: '6px', border: '1px solid var(--border-subtle)' }} />
+                        {reviewForm.backImage && (
+                          <>
+                            <img src={reviewForm.backImage} alt="Back" style={{ maxHeight: '140px', borderRadius: '6px', border: '1px solid var(--border-subtle)' }} />
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ fontSize: '0.76rem', padding: '0.35rem 0.6rem' }}
+                              onClick={() => setReviewForm((f) => ({ ...f, frontImage: f.backImage, backImage: f.frontImage }))}
+                            >
+                              <ArrowLeftRight size={13} />
+                              <span>{t('sports.swapFrontBack')}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.6rem' }}>
+                        <div style={{ gridColumn: 'span 2' }}>
+                          <label style={fieldLabelStyle}>{t('sports.player')}</label>
+                          <input className="input-control" required value={reviewForm.player} onChange={(e) => setReviewForm((f) => ({ ...f, player: e.target.value }))} />
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.sport')}</label>
+                          <select className="select-control" value={reviewForm.sport} onChange={(e) => setReviewForm((f) => ({ ...f, sport: e.target.value }))}>
+                            {SPORTS.map((s) => <option key={s} value={s}>{s}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.year')}</label>
+                          <input className="input-control" value={reviewForm.year} onChange={(e) => setReviewForm((f) => ({ ...f, year: e.target.value }))} />
+                        </div>
+                        <div style={{ gridColumn: 'span 2' }}>
+                          <label style={fieldLabelStyle}>{t('sports.setName')}</label>
+                          <input className="input-control" value={reviewForm.set_name} onChange={(e) => setReviewForm((f) => ({ ...f, set_name: e.target.value }))} />
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.cardNumber')}</label>
+                          <input className="input-control" value={reviewForm.number} onChange={(e) => setReviewForm((f) => ({ ...f, number: e.target.value }))} />
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.team')}</label>
+                          <input className="input-control" value={reviewForm.team} onChange={(e) => setReviewForm((f) => ({ ...f, team: e.target.value }))} />
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.parallel')}</label>
+                          <input className="input-control" value={reviewForm.parallel} onChange={(e) => setReviewForm((f) => ({ ...f, parallel: e.target.value }))} />
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.serialNumber')}</label>
+                          <input className="input-control" value={reviewForm.serial_number} onChange={(e) => setReviewForm((f) => ({ ...f, serial_number: e.target.value }))} />
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.condition')}</label>
+                          <select className="select-control" value={reviewForm.condition} onChange={(e) => setReviewForm((f) => ({ ...f, condition: e.target.value }))}>
+                            {CONDITIONS.map((c) => <option key={c} value={c}>{c}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.printing')}</label>
+                          <select className="select-control" value={reviewForm.printing} onChange={(e) => setReviewForm((f) => ({ ...f, printing: e.target.value }))}>
+                            {PRINTINGS.map((p) => <option key={p} value={p}>{p}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={fieldLabelStyle}>{t('sports.grader')}</label>
+                          <select className="select-control" value={reviewForm.grader} onChange={(e) => setReviewForm((f) => ({ ...f, grader: e.target.value }))}>
+                            {GRADERS.map((g) => <option key={g} value={g}>{g}</option>)}
+                          </select>
+                        </div>
+                        {reviewForm.grader !== 'Raw' && (
+                          <div>
+                            <label style={fieldLabelStyle}>{t('sports.grade')}</label>
+                            <input className="input-control" type="number" min="1" max="10" step="0.5" value={reviewForm.grade} onChange={(e) => setReviewForm((f) => ({ ...f, grade: e.target.value }))} />
+                          </div>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.85rem', fontSize: '0.82rem' }}>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={reviewForm.is_rookie} onChange={(e) => setReviewForm((f) => ({ ...f, is_rookie: e.target.checked }))} />
+                          <span>{t('sports.rookie')}</span>
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={reviewForm.is_auto} onChange={(e) => setReviewForm((f) => ({ ...f, is_auto: e.target.checked }))} />
+                          <span>{t('sports.auto')}</span>
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={reviewForm.is_relic} onChange={(e) => setReviewForm((f) => ({ ...f, is_relic: e.target.checked }))} />
+                          <span>{t('sports.relic')}</span>
+                        </label>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                        <button type="button" className="btn btn-secondary" onClick={() => dismissReview(item.id)} disabled={savingReview}>
+                          <span>{t('sports.discardBtn')}</span>
+                        </button>
+                        <button type="submit" className="btn btn-primary" disabled={savingReview}>
+                          <Plus size={14} />
+                          <span>{savingReview ? t('sports.saving') : t('sports.confirmAddBtn')}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Session receipt */}
+      {recent.length > 0 && (
+        <div className="glass-panel" style={{ padding: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-strong)' }}>
+            <CheckCircle2 size={15} style={{ color: '#22c55e' }} />
+            <span>{t('sports.recentTitle')}</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+            {recent.map((c) => (
+              <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                {c.image_url && (
+                  <img src={c.image_url} alt={c.name} style={{ width: '28px', height: '38px', objectFit: 'cover', borderRadius: '4px' }} />
+                )}
+                <span style={{ color: 'var(--text-strong)', fontWeight: 500 }}>{c.name}</span>
+                <span>{c.set_name}{c.number ? ` #${c.number}` : ''}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

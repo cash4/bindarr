@@ -94,6 +94,38 @@ async function main() {
     assert.strictEqual(idJson.card.number, '17', 'leading # stripped');
     assert.strictEqual(idJson.card.is_auto, true);
     assert.strictEqual(idJson.card.confidence, 'high');
+    assert.strictEqual(idJson.card.front_back_match, true);
+
+    // 2b. Front/back mismatch must downgrade confidence to low.
+    sportsRouter._setFetch(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                sport: 'Baseball',
+                player: 'Shohei Ohtani',
+                confidence: 'high',
+                front_back_match: false,
+                mismatch_reason: 'Front is Ohtani, back is Aaron Judge',
+              }),
+            }],
+          },
+        }],
+      }),
+    }));
+    r = await fetch(`${base}/identify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ frontImage: TINY_PNG, backImage: TINY_PNG }),
+    });
+    assert.strictEqual(r.status, 200);
+    const mismatchJson = await r.json();
+    assert.strictEqual(mismatchJson.card.front_back_match, false);
+    assert.strictEqual(mismatchJson.card.confidence, 'low');
+    assert.ok(mismatchJson.card.mismatch_reason.includes('Judge'));
 
     // 3. Create graded slab with front + back art and collection copy.
     r = await fetch(`${base}/cards`, {

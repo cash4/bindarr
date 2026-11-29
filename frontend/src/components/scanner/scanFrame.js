@@ -127,3 +127,37 @@ export function localDewarp(canvas, quad, scratch) {
     return null;   // any canvas/geometry failure: send the frame instead
   }
 }
+
+// Rectify a detected card out of a camera frame at true trading-card aspect
+// ratio (2.5 x 3.5 -> 750x1050 portrait, or 1050x750 for horizontal cards),
+// cropping away the table/background so the stored art is JUST the card.
+export function localDewarpCard(canvas, quad, scratch, portraitW = 750, portraitH = 1050) {
+  if (!Array.isArray(quad) || quad.length !== 4) return null;
+  try {
+    const w = canvas.width, h = canvas.height;
+    const src = quad.map(p => ({ x: p.x * w, y: p.y * h }));
+    if (src.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
+    const topW = Math.hypot(src[1].x - src[0].x, src[1].y - src[0].y);
+    const botW = Math.hypot(src[2].x - src[3].x, src[2].y - src[3].y);
+    const leftH = Math.hypot(src[3].x - src[0].x, src[3].y - src[0].y);
+    const rightH = Math.hypot(src[2].x - src[1].x, src[2].y - src[1].y);
+    const isLandscape = (topW + botW) > (leftH + rightH) * 1.15;
+    const outW = isLandscape ? portraitH : portraitW;
+    const outH = isLandscape ? portraitW : portraitH;
+    const dst = [
+      { x: 0, y: 0 },
+      { x: outW - 1, y: 0 },
+      { x: outW - 1, y: outH - 1 },
+      { x: 0, y: outH - 1 },
+    ];
+    const rgba = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const out = warpPerspective(rgba, w, h, getPerspectiveTransform(src, dst), outW, outH);
+    const c = scratch.current || (scratch.current = document.createElement('canvas'));
+    c.width = outW;
+    c.height = outH;
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(out), outW, outH), 0, 0);
+    return c.toDataURL('image/jpeg', 0.9);
+  } catch {
+    return null;
+  }
+}

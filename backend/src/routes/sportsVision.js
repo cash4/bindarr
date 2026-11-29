@@ -44,7 +44,7 @@ function slugify(text) {
     .slice(0, 48) || 'custom';
 }
 
-function normalizeVisionCard(raw) {
+function normalizeVisionCard(raw, hasBack = false) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const sportRaw = cleanText(r.sport, 40);
   const sport = VALID_SPORTS.find(s => s.toLowerCase() === sportRaw.toLowerCase()) || 'Other';
@@ -52,8 +52,12 @@ function normalizeVisionCard(raw) {
   const brand = cleanText(r.brand, 80);
   const setName = cleanText(r.set_name, 140) || [year, brand, sport !== 'Other' ? sport : ''].filter(Boolean).join(' ');
   const parallel = cleanText(r.parallel, 80) || 'Base';
+  const frontBackMatch = !hasBack || r.front_back_match !== false;
+  const mismatchReason = frontBackMatch ? '' : cleanText(r.mismatch_reason, 200);
   const confidenceRaw = cleanText(r.confidence, 16).toLowerCase();
-  const confidence = ['high', 'medium', 'low'].includes(confidenceRaw) ? confidenceRaw : 'medium';
+  const confidence = !frontBackMatch
+    ? 'low'
+    : (['high', 'medium', 'low'].includes(confidenceRaw) ? confidenceRaw : 'medium');
   return {
     sport,
     player: cleanText(r.player, 120),
@@ -69,6 +73,8 @@ function normalizeVisionCard(raw) {
     is_relic: !!r.is_relic,
     notes: cleanText(r.notes, 300),
     confidence,
+    front_back_match: frontBackMatch,
+    mismatch_reason: mismatchReason,
   };
 }
 
@@ -90,8 +96,9 @@ function extractJsonObject(text) {
 }
 
 const VISION_PROMPT = [
-  'You are identifying a physical sports trading card from photo(s) (front, and optionally back).',
+  'You are identifying a physical sports trading card from photo(s) (image 1 is the front; image 2, if provided, is the back).',
   'Read all visible text carefully: player name, copyright/release year, manufacturer/brand, set name, card number, team, parallel/refractor/insert name, serial numbering (e.g. 42/99), rookie card logo/text, autograph, or jersey/memorabilia patch.',
+  'If two images are provided, verify that image 1 (front) and image 2 (back) belong to the SAME player and card. If they appear to be different players or different cards, set "front_back_match": false, explain briefly in "mismatch_reason", and set "confidence": "low".',
   'Return ONLY a single JSON object with these exact keys:',
   '{',
   '  "sport": "Baseball" | "Basketball" | "Football" | "Hockey" | "Soccer" | "Other",',
@@ -107,7 +114,9 @@ const VISION_PROMPT = [
   '  "is_auto": boolean,',
   '  "is_relic": boolean,',
   '  "notes": string (short extra detail if helpful, else ""),',
-  '  "confidence": "high" | "medium" | "low"',
+  '  "confidence": "high" | "medium" | "low",',
+  '  "front_back_match": boolean,',
+  '  "mismatch_reason": string ("" when front_back_match is true)',
   '}',
 ].join('\n');
 
@@ -161,7 +170,8 @@ router.post('/identify', async (req, res) => {
     if (!upstream.ok) {
       const errBody = await upstream.json().catch(() => ({}));
       const detail = cleanText(errBody?.error?.message || `HTTP ${upstream.status}`, 200);
-      return res.status(502).json({ error: `Gemini Vision request failed: ${detail}` });
+      const status = upstream.status === 429 ? 429 : 502;
+      return res.status(status).json({ error: `Gemini Vision request failed: ${detail}` });
     }
 
     const payload = await upstream.json();
@@ -171,7 +181,7 @@ router.post('/identify', async (req, res) => {
       return res.status(502).json({ error: 'Gemini returned an unreadable response. Try a clearer photo.' });
     }
 
-    res.json({ model, card: normalizeVisionCard(parsed) });
+    res.json({ model, card: normalizeVisionCard(parsed, !!back) });
   } catch (err) {
     console.error('Sports Vision identify failed:', err.message);
     res.status(502).json({ error: 'Could not reach Gemini Vision API. Try again shortly.' });
