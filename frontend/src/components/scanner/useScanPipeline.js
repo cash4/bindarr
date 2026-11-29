@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { requestDetect, stopDetect, smoothQuad, meanCornerDrift, DETECT_W } from '../../utils/cardDetector';
-import { shouldCapture, shouldRearm, nextChangedFrames, isSlideMotion, nextSlideSettled, autoStatusKey, REARM_SLIDE_SETTLED } from '../../utils/autoCapture';
+import { shouldCapture, shouldRearm, nextChangedFrames, isSlideMotion, nextSlideSettled, autoStatusKey } from '../../utils/autoCapture';
 import { createLiveValue } from '../../utils/liveValue';
 import { DETECT_INTERVAL_MS, DETECT_IDLE_MS, STEADY_DRIFT, STEADY_FRAMES_NEEDED, MIN_FILL } from './scanConstants';
 
@@ -248,7 +248,7 @@ export function useScanPipeline({
         }
         emptyFrames.current += 1;
         const emptyMs = Date.now() - lastSeenAt.current;
-        if (shouldRearm({ armed: autoArmed.current, emptyFrames: emptyFrames.current, emptyMs, quad: null, capturedQuad: capturedQuad.current })) {
+        if (!autoArmed.current && shouldRearm({ armed: false, emptyFrames: emptyFrames.current, emptyMs, quad: null, capturedQuad: capturedQuad.current })) {
           autoArmed.current = true;
           capturedQuad.current = null;
           resolvedDupIdRef.current = null;
@@ -302,7 +302,7 @@ export function useScanPipeline({
       }
       lastSig.current = found.sig || null;
       if (!autoArmed.current && shouldRearm({ armed: false, emptyFrames: 0, quad: found.quad, capturedQuad: capturedQuad.current, changedFrames: changedFrames.current, slideSettled: slideSettled.current })) {
-        rearmedBySlide.current = slideSettled.current >= REARM_SLIDE_SETTLED;
+        rearmedBySlide.current = true;
         autoArmed.current = true;
         capturedQuad.current = null;
         resolvedDupIdRef.current = null;
