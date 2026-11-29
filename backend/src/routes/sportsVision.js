@@ -142,17 +142,34 @@ function normalizeCardsightConfidence(raw) {
 function normalizeCardsightDetection(det, requestedSport) {
   const card = det?.card && typeof det.card === 'object' ? det.card : {};
   const setObj = card.set && typeof card.set === 'object' ? card.set : {};
-  const slab = det?.slab && typeof det.slab === 'object' ? det.slab : null;
+  const grading = (det?.grading && typeof det.grading === 'object') ? det.grading
+    : (det?.slab && typeof det.slab === 'object' ? det.slab : null);
   const prices = det?.prices && typeof det.prices === 'object' ? det.prices : (card.prices && typeof card.prices === 'object' ? card.prices : null);
 
   const sportRaw = cleanText(card.segment || card.sport || requestedSport, 40);
   const sport = VALID_SPORTS.find(s => s.toLowerCase() === sportRaw.toLowerCase()) || 'Baseball';
   const year = cleanText(card.year ?? setObj.year ?? card.releaseYear, 10).replace(/[^0-9-]/g, '');
   const brand = cleanText(card.manufacturer || card.brand || setObj.manufacturer, 80);
-  const releaseOrSet = cleanText(card.releaseName || card.setName || setObj.name, 140);
-  const setName = releaseOrSet || [year, brand, sport !== 'Other' ? sport : ''].filter(Boolean).join(' ');
-  const parallel = cleanText(card.parallelName || (typeof card.parallel === 'string' ? card.parallel : card.parallel?.name), 80) || 'Base';
-  const rarityText = cleanText(card.rarity || '', 80);
+  const releaseName = cleanText(card.releaseName || setObj.name, 120);
+  const rawSetName = cleanText(card.setName, 120);
+  const setParts = [];
+  if (year && releaseName && !releaseName.includes(year)) setParts.push(year);
+  if (releaseName) setParts.push(releaseName);
+  if (rawSetName && !/^base(\s+set)?$/i.test(rawSetName) && !releaseName.toLowerCase().includes(rawSetName.toLowerCase())) {
+    setParts.push(rawSetName);
+  }
+  const setName = setParts.join(' ').slice(0, 140) || [year, brand, sport !== 'Other' ? sport : ''].filter(Boolean).join(' ');
+
+  const topParallel = Array.isArray(card.parallelSuggestions) && card.parallelSuggestions.length
+    ? (card.parallelSuggestions.find(p => String(p?.confidence || '').toLowerCase() === 'high') || card.parallelSuggestions[0])
+    : null;
+  const parallel = cleanText(
+    card.parallelName
+      || (typeof card.parallel === 'string' ? card.parallel : card.parallel?.name)
+      || (topParallel && String(topParallel.confidence || '').toLowerCase() === 'high' ? topParallel.name : ''),
+    80
+  ) || 'Base';
+  const rarityText = cleanText(card.rarity || card.fields?.RARITY || '', 80);
   const attributes = Array.isArray(card.attributes) ? card.attributes.map(a => String(a).toLowerCase()) : [];
   const isRookie = Boolean(card.isRookie || card.rookie || /rookie|\brc\b/i.test(rarityText) || attributes.some(a => a.includes('rookie') || a === 'rc'));
   const isAuto = Boolean(card.isAuto || card.autograph || /auto/i.test(rarityText) || /auto/i.test(parallel) || attributes.some(a => a.includes('auto')));
@@ -161,68 +178,63 @@ function normalizeCardsightDetection(det, requestedSport) {
   const rawMarket = prices?.market ?? prices?.average ?? prices?.median ?? prices?.raw ?? null;
   const marketValue = rawMarket != null && Number.isFinite(Number(rawMarket)) && Number(rawMarket) >= 0 ? Number(rawMarket) : null;
 
-  const slabCompanyRaw = cleanText(slab?.company || slab?.grader || '', 16).toUpperCase();
+  const companyName = typeof grading?.company === 'object' ? grading.company?.name : (grading?.company || grading?.grader || '');
+  const slabCompanyRaw = cleanText(grading?.subBrand || companyName, 16).toUpperCase();
   const grader = GRADERS.includes(slabCompanyRaw) ? slabCompanyRaw : 'Raw';
-  const rawGrade = slab?.grade != null ? Number(slab.grade) : NaN;
+  const rawGradeVal = typeof grading?.grade === 'object' ? grading.grade?.value : grading?.grade;
+  const rawGrade = rawGradeVal != null && rawGradeVal !== '' ? Number(rawGradeVal) : NaN;
   const grade = grader !== 'Raw' && Number.isFinite(rawGrade) && rawGrade >= 1 && rawGrade <= 10 ? rawGrade : null;
-  const certNumber = grader !== 'Raw' ? cleanText(slab?.certNumber || slab?.cert_number || '', 64) : '';
+  const certNumber = grader !== 'Raw' ? cleanText(grading?.certNumber || grading?.cert_number || '', 64) : '';
 
-    const stockImageUrl = cleanText(
-      card.imageUrl || card.image_url || card.image || card.images?.front || det?.imageUrl || '',
-      500
-    );
+  const serialRaw = card.serialNumber || card.serial_number || (card.numberedTo ? `/${card.numberedTo}` : '');
+  const stockImageUrl = cleanText(
+    card.imageUrl || card.image_url || card.image || card.images?.front || det?.imageUrl || '',
+    500
+  );
 
-    return {
-      sport,
-      player: cleanText(card.name || card.player || card.playerName, 120),
-      year,
-      brand,
-      set_name: setName,
-      number: cleanText(card.number || card.cardNumber, 40).replace(/^#/, ''),
-      team: cleanText(card.team || card.teamName, 80),
-      parallel,
-      serial_number: cleanText(card.serialNumber || card.serial_number || card.numberedTo, 32),
-      is_rookie: isRookie,
-      is_auto: isAuto,
-      is_relic: isRelic,
-      notes: cleanText(card.notes || '', 300),
-      confidence: normalizeCardsightConfidence(det?.confidence),
-      front_back_match: true,
-      mismatch_reason: '',
-      cardsight_id: cleanText(card.id, 80) || null,
-      stock_image_url: /^https?:\/\//i.test(stockImageUrl) ? stockImageUrl : '',
-      market_value: marketValue,
-      grader,
-      grade,
-      cert_number: certNumber,
-    };
+  return {
+    sport,
+    player: cleanText(card.name || card.player || card.playerName, 120),
+    year,
+    brand,
+    set_name: setName,
+    number: cleanText(card.number || card.cardNumber, 40).replace(/^#/, ''),
+    team: cleanText(card.team || card.teamName || card.fields?.TEAM || '', 80),
+    parallel,
+    serial_number: cleanText(serialRaw, 32),
+    is_rookie: isRookie,
+    is_auto: isAuto,
+    is_relic: isRelic,
+    notes: cleanText(card.description || card.notes || '', 300),
+    confidence: normalizeCardsightConfidence(det?.confidence),
+    front_back_match: true,
+    mismatch_reason: '',
+    cardsight_id: cleanText(card.id, 80) || null,
+    stock_image_url: /^https?:\/\//i.test(stockImageUrl) ? stockImageUrl : '',
+    market_value: marketValue,
+    grader,
+    grade,
+    cert_number: certNumber,
+  };
 }
 
 async function identifyWithCardSight({ front, sport, apiKey }) {
   const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
-  const segKey = cleanText(sport, 40).toLowerCase();
-  // Baseball is CardSight's default segment on /v1/identify/card; only append
-  // /{segment} for other sports, and fall back to /v1/identify/card on 404.
-  const segment = segKey && segKey !== 'baseball' ? (CARDSIGHT_SEGMENTS[segKey] || '') : '';
-  const urls = segment
-    ? [`${baseUrl}/v1/identify/card/${encodeURIComponent(segment)}`, `${baseUrl}/v1/identify/card`]
-    : [`${baseUrl}/v1/identify/card`];
-
-  const ext = front.mimeType === 'image/png' ? 'png' : (front.mimeType === 'image/webp' ? 'webp' : 'jpg');
+  // POST /v1/identify/card automatically detects the segment (sport/category)
+  // across all sports and supports direct binary image upload (image/jpeg,
+  // image/png, image/webp).
+  const url = `${baseUrl}/v1/identify/card`;
 
   try {
-    let upstream = null;
-    for (let i = 0; i < urls.length; i += 1) {
-      const formData = new FormData();
-      formData.append('image', new Blob([front.buffer], { type: front.mimeType }), `card.${ext}`);
-      upstream = await fetchImpl(urls[i], {
-        method: 'POST',
-        headers: { 'X-API-Key': apiKey },
-        body: formData,
-        signal: AbortSignal.timeout(20000),
-      });
-      if (upstream.status !== 404 || i === urls.length - 1) break;
-    }
+    const upstream = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'X-API-Key': apiKey,
+        'Content-Type': front.mimeType,
+      },
+      body: front.buffer,
+      signal: AbortSignal.timeout(20000),
+    });
     if (!upstream.ok) {
       const errText = await upstream.text().catch(() => '');
       let detail = `HTTP ${upstream.status}`;
@@ -235,11 +247,19 @@ async function identifyWithCardSight({ front, sport, apiKey }) {
       return { ok: false, status: upstream.status, reason: `CardSight error (${detail})` };
     }
     const payload = await upstream.json();
-    const detections = Array.isArray(payload?.detections) ? payload.detections : [];
+    const detections = Array.isArray(payload?.detections) ? [...payload.detections] : [];
     if (!detections.length) {
-      return { ok: false, status: 200, reason: 'CardSight found no matching card' };
+      const detected = payload?.detectedCount;
+      return {
+        ok: false,
+        status: 200,
+        reason: detected === 0 ? 'CardSight detected no card in image' : 'CardSight found no catalog match',
+      };
     }
-    const card = normalizeCardsightDetection(detections[0], sport);
+    // zIndex 0 is closest to the camera; prefer foreground card with an identified player name.
+    detections.sort((a, b) => ((b?.zIndex ?? 0) - (a?.zIndex ?? 0)));
+    const best = detections.find(d => d?.card?.name) || detections[0];
+    const card = normalizeCardsightDetection(best, sport);
     return { ok: true, status: 200, card };
   } catch (err) {
     return { ok: false, status: 502, reason: `CardSight unreachable (${cleanText(err.message, 120)})` };

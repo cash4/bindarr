@@ -243,7 +243,8 @@ async function main() {
       calls.push({ url, headers: opts.headers });
       if (url.includes('api.cardsight.ai')) {
         assert.strictEqual(opts.headers['X-API-Key'], 'cs-test-key');
-        assert.ok(url.endsWith('/v1/identify/card/football'), 'sport segment appended');
+        assert.strictEqual(opts.headers['Content-Type'], 'image/png');
+        assert.ok(url.endsWith('/v1/identify/card'), 'uses auto-segment /v1/identify/card');
         return {
           ok: true,
           status: 200,
@@ -251,18 +252,24 @@ async function main() {
             success: true,
             detections: [{
               confidence: 'High',
+              zIndex: 0,
               card: {
                 id: 'cs-card-99',
                 name: 'Patrick Mahomes',
                 number: '15',
-                year: 2023,
-                releaseName: '2023 Panini Prizm Football',
+                year: '2023',
+                releaseName: 'Panini Prizm Football',
+                setName: 'Base Set',
                 manufacturer: 'Panini',
-                parallelName: 'Silver Prizm',
-                team: 'Kansas City Chiefs',
+                parallelSuggestions: [{ id: 'p1', name: 'Silver Prizm', confidence: 'High' }],
+                attributes: ['Autograph'],
               },
-              prices: { market: 42.5 },
-              slab: { company: 'PSA', grade: 10, certNumber: '88887777' },
+              grading: {
+                confidence: 'High',
+                company: { name: 'PSA' },
+                grade: { value: '10', condition: 'Gem Mint' },
+                certNumber: '88887777',
+              },
             }],
           }),
         };
@@ -279,9 +286,12 @@ async function main() {
     assert.strictEqual(csRes.provider, 'cardsight');
     assert.strictEqual(csRes.fallback_used, false);
     assert.strictEqual(csRes.card.player, 'Patrick Mahomes');
-    assert.strictEqual(csRes.card.market_value, 42.5);
+    assert.strictEqual(csRes.card.set_name, '2023 Panini Prizm Football');
+    assert.strictEqual(csRes.card.parallel, 'Silver Prizm');
+    assert.strictEqual(csRes.card.is_auto, true);
     assert.strictEqual(csRes.card.grader, 'PSA');
     assert.strictEqual(csRes.card.grade, 10);
+    assert.strictEqual(csRes.card.cert_number, '88887777');
     assert.strictEqual(calls.length, 1);
 
     // 7. CardSight low confidence -> automatically falls back to Gemini.
