@@ -33,6 +33,25 @@ export function videoOrientation(video, videoRect) {
   return { width: outW, height: outH, draw };
 }
 
+// The FULL oriented camera frame (not cropped to the guide box), downscaled so
+// max dimension <= maxDim. Vision APIs like CardSight run their own card
+// detector and get much higher accuracy when the card has generous natural
+// background margin (like a regular phone photo) rather than a tight 5% crop.
+export function buildFullVideoCanvas(video, maxDim = 1400) {
+  if (!video?.videoWidth) return null;
+  const oc = videoOrientation(video, video.getBoundingClientRect());
+  const scale = Math.min(1, maxDim / Math.max(oc.width, oc.height, 1));
+  const destW = Math.max(1, Math.round(oc.width * scale));
+  const destH = Math.max(1, Math.round(oc.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = destW;
+  canvas.height = destH;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  oc.draw(ctx);
+  return canvas;
+}
+
 // The guide-box region of the current frame, oriented and deskewed to the box.
 //
 // ONE implementation, shared by the capture and by the live overlay. The

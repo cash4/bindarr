@@ -12,7 +12,7 @@ import { useCameraStream } from './scanner/useCameraStream';
 import { useScanPipeline } from './scanner/useScanPipeline';
 import { useGuideGesture } from './scanner/useGuideGesture';
 import { useStableCallback } from '../utils/useStableCallback';
-import { buildFramedCanvas as frameCanvas, localDewarpCard } from './scanner/scanFrame';
+import { buildFramedCanvas as frameCanvas, buildFullVideoCanvas, localDewarpCard } from './scanner/scanFrame';
 import { DetectOutline, AutoStatePill } from './scanner/LiveOverlays';
 
 const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
@@ -157,7 +157,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
 
   // Capture current card from camera:
   // - `cropped`: perspective-straightened card-only JPEG for saving as collection art
-  // - `framed`: natural-margin guide-box JPEG for CardSight's card detector
+  // - `framed`: FULL oriented camera frame (like a normal phone photo) for CardSight AI
   const captureCurrentCard = useCallback(() => {
     const v = videoRef.current;
     const guideEl = document.querySelector('.scan-card-guide');
@@ -166,11 +166,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     const fullCanvas = buildFramedCanvas(v, guideEl, 0);
     if (!fullCanvas) return;
 
-    const framed = fullCanvas.toDataURL('image/jpeg', 0.9);
+    const wholeFrameCanvas = buildFullVideoCanvas(v, 1400);
+    const framed = (wholeFrameCanvas || fullCanvas).toDataURL('image/jpeg', 0.9);
     // Perspective-warp the detected 4 corners to a straight, card-only rectangle
     // (750x1050 portrait or 1050x750 landscape). Fall back to guide crop if no quad.
     const quad = lastRawQuad.current;
-    const cropped = (quad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef)) || framed;
+    const cropped = (quad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef))
+      || fullCanvas.toDataURL('image/jpeg', 0.9);
 
     // Disarm auto-capture until card slides out or flips
     autoArmed.current = false;
