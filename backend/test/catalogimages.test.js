@@ -49,5 +49,18 @@ assert.notStrictEqual(catalog.artKey('https://images.pokemontcg.io/sv1/1.png'),
   catalog.artKey('https://images.pokemontcg.io/sv1/1_hires.png'), 'pokemontcg.io thumbnails are rebuilt from hi-res');
 assert.strictEqual(catalog.artKey(undefined), '');
 
+// Fallback URLs when assets.tcgdex.net is unavailable (English only).
+assert.deepStrictEqual(catalog.tcgdexFallbackUrls(`${T}/high.webp`), [
+  'https://images.pokemontcg.io/sv1/1_hires.png',
+  'https://images.pokemontcg.io/sv1/1.png',
+]);
+assert.deepStrictEqual(catalog.tcgdexFallbackUrls('https://assets.tcgdex.net/en/sv/sv03.5/004/high.webp'), [
+  'https://images.pokemontcg.io/sv3pt5/4_hires.png',
+  'https://images.pokemontcg.io/sv3pt5/4.png',
+  'https://images.pokemontcg.io/sv35/4_hires.png',
+  'https://images.pokemontcg.io/sv35/4.png',
+]);
+assert.deepStrictEqual(catalog.tcgdexFallbackUrls('https://assets.tcgdex.net/ja/SV/SV2a/004/high.webp'), []);
+
 console.log('catalogimages.test.js: all assertions passed');
 process.exit(0);

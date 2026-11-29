@@ -666,20 +666,81 @@ async function fetchImageOnce(url) {
 }
 
 // Two retries for the failures that are worth one: a dropped connection, 429 and
+// Fallback image URLs when assets.tcgdex.net is unavailable (e.g. 503 outage).
+// English TCGdex cards fall back to images.pokemontcg.io's high-res PNGs.
+const TCGDEX_EN_RE = /^https:\/\/assets\.tcgdex\.net\/en\/[^/]+\/([^/]+)\/([^/]+)\//i;
+const TCGDEX_TO_PTCG_SET = {
+  'swsh3.5': 'swsh35',
+  'swsh4.5': 'swsh45',
+  'swsh10.5': 'pgo',
+  'sm3.5': 'sm35',
+  'sm7.5': 'sm75',
+  'sm11.5': 'sma',
+  'cel25cc': 'cel25c',
+  'fut2020': 'fut20',
+};
+
+function tcgdexFallbackUrls(url) {
+  const match = typeof url === 'string' && TCGDEX_EN_RE.exec(url);
+  if (!match) return [];
+  const rawSet = decodeURIComponent(match[1]).trim().toLowerCase();
+  const num = decodeURIComponent(match[2]).replace(/^0+(?=\d)/, '');
+  if (!rawSet || !num) return [];
+  const sets = [];
+  const addSet = (s) => { if (s && !sets.includes(s)) sets.push(s); };
+  if (TCGDEX_TO_PTCG_SET[rawSet]) addSet(TCGDEX_TO_PTCG_SET[rawSet]);
+  const unpadded = rawSet.replace(/([a-z])0+(\d)/g, '$1$2');
+  addSet(unpadded.replace(/\.(\d+)/g, 'pt$1'));
+  if (unpadded.includes('.')) addSet(unpadded.replace(/\.(\d+)/g, '$1'));
+  const urls = [];
+  for (const s of sets) {
+    const base = `https://images.pokemontcg.io/${encodeURIComponent(s)}/${encodeURIComponent(num)}`;
+    urls.push(`${base}_hires.png`, `${base}.png`);
+  }
+  return urls;
+}
+
+let tcgdexDownUntil = 0;
+
 // 5xx. TCGdex's asset server answered an occasional 503 under parallel load in
 // testing (2026-11-15), and every failure here is a card the catalog cannot scan
 // until the next build. A 404 is final.
-async function fetchImage(url) {
+async function fetchImageWithRetry(url, maxRetries = 2) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await fetchImageOnce(url);
     } catch (err) {
       const transient = !err.status || err.status === 429 || err.status >= 500;
-      if (!transient || attempt >= 2) throw err;
+      if (!transient || attempt >= maxRetries) throw err;
       const wait = Math.min(10000, err.retryAfter ? err.retryAfter * 1000 : 1000 * 3 ** attempt);
       await new Promise(r => setTimeout(r, wait));
     }
   }
+}
+
+async function fetchImage(url) {
+  const fallbacks = tcgdexFallbackUrls(url);
+  if (!fallbacks.length) return fetchImageWithRetry(url);
+
+  // If assets.tcgdex.net recently returned 5xx, skip straight to the fallback
+  // for 60s instead of paying multi-second retry backoff on every single card.
+  let primaryErr = null;
+  if (Date.now() >= tcgdexDownUntil) {
+    try {
+      return await fetchImageWithRetry(url, 1);
+    } catch (err) {
+      primaryErr = err;
+      if (!err.status || err.status >= 500) tcgdexDownUntil = Date.now() + 60 * 1000;
+    }
+  }
+
+  for (const fb of fallbacks) {
+    try {
+      return await fetchImageWithRetry(fb, 1);
+    } catch { /* try next fallback */ }
+  }
+  if (primaryErr) throw primaryErr;
+  return fetchImageWithRetry(url, 1);
 }
 
 // --- phase 2 -----------------------------------------------------------------
@@ -1044,6 +1105,6 @@ async function behindCatalogs() {
 }
 
 module.exports = {
-  list, listLanguages, setCounts, newSetCount, setsBehind, autoUpdates, grownSets, behindCatalogs, keptFromPrev, embedUrl, artKey,
+  list, listLanguages, setCounts, newSetCount, setsBehind, autoUpdates, grownSets, behindCatalogs, keptFromPrev, embedUrl, artKey, tcgdexFallbackUrls,
   start, stop, state, whenIdle, lastResult, binPath, metaPath, GAMES,
 };
