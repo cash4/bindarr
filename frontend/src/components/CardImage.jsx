@@ -84,10 +84,14 @@ export default function CardImage({ card, src, alt, game, highRes = false, ...im
   if (hasArt) contributed = viaBlob ? (fetched.cardId === cardId ? fetched.url : null) : artUrl(cardId);
 
   const hiRes = wantHighRes ? highResImageUrl(provider) : null;
+  // A CardSight live-proxy URL already falls back server-side to the saved photo,
+  // so try it before any previously saved local card-art override.
+  const isCardsightProxy = typeof provider === 'string' && provider.startsWith('/api/card-art/cardsight/');
   const chain = [
-    contributed,
+    isCardsightProxy ? provider : contributed,
+    isCardsightProxy ? contributed : null,
     hiRes,
-    provider || null,
+    isCardsightProxy ? null : (provider || null),
     ...fallbackImageUrls(provider, card, { highRes: wantHighRes }),
     back,
   ].filter(Boolean);

@@ -50,7 +50,12 @@ router.get('/cardsight/:csId.jpg', async (req, res) => {
       headers: { 'X-API-Key': apiKey },
       signal: AbortSignal.timeout(10000),
     });
-    if (!upstream.ok) return serveFallback();
+    if (!upstream.ok) {
+      if (upstream.status !== 404) {
+        console.warn(`CardSight image proxy HTTP ${upstream.status} for ${csId}; using fallback photo`);
+      }
+      return serveFallback();
+    }
     const contentType = upstream.headers.get('content-type') || 'image/jpeg';
     if (!contentType.startsWith('image/')) return serveFallback();
     const buf = Buffer.from(await upstream.arrayBuffer());

@@ -264,10 +264,14 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         const provider = data.provider || 'gemini';
         const fallbackUsed = !!data.fallback_used;
         const fallbackReason = data.fallback_reason || '';
+        const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
         const providerLabel = provider === 'cardsight'
           ? 'CardSight'
           : (fallbackUsed ? 'Gemini (fallback)' : 'Gemini');
+        // Never auto-add when we fell back from CardSight to Gemini — route to
+        // Needs Review so the user verifies and can tap any CardSight suggestion.
         const canAutoAdd = autoAddRef.current
+          && !fallbackUsed
           && c.confidence === 'high'
           && c.front_back_match !== false
           && !!c.player;
@@ -307,6 +311,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               frontImage: item.frontImage,
               backImage: item.backImage,
               card: c,
+              suggestions,
               provider,
               fallback_used: fallbackUsed,
               fallback_reason: fallbackReason,
@@ -316,12 +321,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           }
         }
 
-        // Needs validation (medium/low confidence, front/back mismatch, or auto-add off)
+        // Needs validation (medium/low confidence, front/back mismatch, fallback, or auto-add off)
         setReviewItems((prev) => [...prev, {
           id: item.id,
           frontImage: item.frontImage,
           backImage: item.backImage,
           card: c,
+          suggestions,
           provider,
           fallback_used: fallbackUsed,
           fallback_reason: fallbackReason,
@@ -986,6 +992,42 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                           </>
                         )}
                       </div>
+
+                      {Array.isArray(activeReviewItem.suggestions) && activeReviewItem.suggestions.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                          <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                            {t('sports.cardsightSuggestions')}
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                            {activeReviewItem.suggestions.map((s, sIdx) => (
+                              <button
+                                key={`${s.cardsight_id || s.player}-${sIdx}`}
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem', textAlign: 'left' }}
+                                onClick={() => setReviewForm((f) => ({
+                                  ...f,
+                                  sport: SPORTS.includes(s.sport) ? s.sport : f.sport,
+                                  player: s.player || f.player,
+                                  year: s.year || f.year,
+                                  brand: s.brand || f.brand,
+                                  set_name: s.set_name || f.set_name,
+                                  number: s.number || f.number,
+                                  team: s.team || f.team,
+                                  parallel: s.parallel || 'Base',
+                                  serial_number: s.serial_number || f.serial_number,
+                                  is_rookie: !!s.is_rookie,
+                                  is_auto: !!s.is_auto,
+                                  is_relic: !!s.is_relic,
+                                  cardsight_id: s.cardsight_id || '',
+                                }))}
+                              >
+                                <span>{s.player}{s.set_name ? ` — ${s.set_name}` : ''}{s.number ? ` #${s.number}` : ''}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.6rem' }}>
                         <div style={{ gridColumn: 'span 2' }}>

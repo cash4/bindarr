@@ -519,6 +519,7 @@
   "sports.modelLabel": "Provider: Gemini ({model})",
   "sports.providerCardsightOnly": "Provider: CardSight AI",
   "sports.providerCardsightWithFallback": "Provider: CardSight AI (fallback: Gemini {model})",
+  "sports.cardsightSuggestions": "CardSight candidates (tap to fill):",
   "sports.detailsTitle": "Card Details",
   "sports.player": "Player / Card Name",
   "sports.playerPlaceholder": "e.g. Shohei Ohtani",

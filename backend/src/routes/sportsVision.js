@@ -260,15 +260,48 @@ async function identifyWithCardSight({ front, sport, apiKey }) {
     detections.sort((a, b) => ((b?.zIndex ?? 0) - (a?.zIndex ?? 0)));
     const best = detections.find(d => d?.card?.name) || detections[0];
     const card = normalizeCardsightDetection(best, sport);
-    return { ok: true, status: 200, card };
+
+    // Collect CardSight's primary match + any alternative suggestions (returned
+    // by CardSight on Medium/Low confidence) so Gemini can use them as hints
+    // and Needs Review can offer 1-tap candidate buttons.
+    const suggestions = [];
+    const seen = new Set();
+    const pushCandidate = (cand) => {
+      if (!cand || !cand.player) return;
+      const k = cand.cardsight_id || `${cand.player}|${cand.set_name}|${cand.number}`.toLowerCase();
+      if (seen.has(k)) return;
+      seen.add(k);
+      suggestions.push(cand);
+    };
+    pushCandidate(card);
+    if (Array.isArray(best?.card?.suggestions)) {
+      for (const s of best.card.suggestions) {
+        pushCandidate(normalizeCardsightDetection({ confidence: best.confidence, card: s }, sport));
+        if (suggestions.length >= 5) break;
+      }
+    }
+
+    return { ok: true, status: 200, card, suggestions };
   } catch (err) {
     return { ok: false, status: 502, reason: `CardSight unreachable (${cleanText(err.message, 120)})` };
   }
 }
 
-async function identifyWithGemini({ front, back, apiKey, model }) {
+async function identifyWithGemini({ front, back, apiKey, model, hints = [] }) {
+  let prompt = VISION_PROMPT;
+  if (Array.isArray(hints) && hints.length > 0) {
+    const lines = hints.slice(0, 5).map((h, i) => (
+      `${i + 1}. ${h.player || '?'} — ${h.set_name || '?'} #${h.number || '?'} (${h.sport || '?'}, ${h.parallel || 'Base'})`
+    ));
+    prompt = [
+      VISION_PROMPT,
+      '',
+      'Visual matcher hints (low/medium confidence — verify strictly against the actual text printed on the front and back images; trust the printed card text over these hints if they disagree):',
+      ...lines,
+    ].join('\n');
+  }
   const parts = [
-    { text: VISION_PROMPT },
+    { text: prompt },
     { inline_data: { mime_type: front.mimeType, data: front.base64 } },
   ];
   if (back) {
@@ -360,6 +393,7 @@ router.post('/identify', async (req, res) => {
         model: 'cardsight',
         fallback_used: false,
         card: csResult.card,
+        suggestions: csResult.suggestions || [],
       });
     }
     fallbackReason = csResult.ok
@@ -369,8 +403,9 @@ router.post('/identify', async (req, res) => {
   }
 
   // 2. Fallback to Gemini Vision if CardSight wasn't configured or returned unacceptable info.
+  const csSuggestions = csResult?.suggestions || [];
   if (geminiKey) {
-    const gemResult = await identifyWithGemini({ front, back, apiKey: geminiKey, model });
+    const gemResult = await identifyWithGemini({ front, back, apiKey: geminiKey, model, hints: csSuggestions });
     if (gemResult.ok) {
       return res.json({
         provider: 'gemini',
@@ -378,6 +413,7 @@ router.post('/identify', async (req, res) => {
         fallback_used: !!csResult,
         fallback_reason: fallbackReason || undefined,
         card: gemResult.card,
+        suggestions: csSuggestions,
       });
     }
     // If Gemini failed but CardSight at least returned a partial card, return that instead of erroring.
@@ -387,6 +423,7 @@ router.post('/identify', async (req, res) => {
         model: 'cardsight',
         fallback_used: false,
         card: csResult.card,
+        suggestions: csSuggestions,
       });
     }
     return res.status(gemResult.status).json({ error: gemResult.error });
@@ -399,6 +436,7 @@ router.post('/identify', async (req, res) => {
       model: 'cardsight',
       fallback_used: false,
       card: csResult.card,
+      suggestions: csSuggestions,
     });
   }
   const status = csResult?.status === 429 ? 429 : 502;

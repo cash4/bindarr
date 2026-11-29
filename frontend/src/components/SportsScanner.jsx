@@ -160,7 +160,8 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   const [identifying, setIdentifying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confidence, setConfidence] = useState(null);
-  const [identifiedBy, setIdentifiedBy] = useState(null); // { provider, fallbackUsed }
+  const [identifiedBy, setIdentifiedBy] = useState(null); // { provider, fallbackUsed, fallbackReason }
+  const [suggestions, setSuggestions] = useState([]);
   const [error, setError] = useState('');
   const [form, setForm] = useState(EMPTY_FORM);
   const [recent, setRecent] = useState([]);
@@ -244,6 +245,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         fallbackUsed: !!data?.fallback_used,
         fallbackReason: data?.fallback_reason || '',
       });
+      setSuggestions(Array.isArray(data?.suggestions) ? data.suggestions : []);
       showToast && showToast(t('sports.identifiedToast', { player: c.player || t('sports.unknownPlayer') }));
     } catch (err) {
       setError(err.message || t('sports.errIdentify'));
@@ -256,6 +258,8 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
     setFrontImage('');
     setBackImage('');
     setConfidence(null);
+    setIdentifiedBy(null);
+    setSuggestions([]);
     setError('');
     setForm((prev) => ({ ...EMPTY_FORM, sport: prev.sport }));
   };
@@ -551,6 +555,42 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
 
       <form className="glass-panel" onSubmit={handleSave} style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
         <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.detailsTitle')}</h3>
+
+        {suggestions.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              {t('sports.cardsightSuggestions')}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+              {suggestions.map((s, sIdx) => (
+                <button
+                  key={`${s.cardsight_id || s.player}-${sIdx}`}
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: '0.76rem', padding: '0.3rem 0.6rem', textAlign: 'left' }}
+                  onClick={() => setForm((prev) => ({
+                    ...prev,
+                    sport: SPORTS.includes(s.sport) ? s.sport : prev.sport,
+                    player: s.player || prev.player,
+                    year: s.year || prev.year,
+                    brand: s.brand || prev.brand,
+                    set_name: s.set_name || prev.set_name,
+                    number: s.number || prev.number,
+                    team: s.team || prev.team,
+                    parallel: s.parallel || 'Base',
+                    serial_number: s.serial_number || prev.serial_number,
+                    is_rookie: !!s.is_rookie,
+                    is_auto: !!s.is_auto,
+                    is_relic: !!s.is_relic,
+                    cardsight_id: s.cardsight_id || '',
+                  }))}
+                >
+                  <span>{s.player}{s.set_name ? ` — ${s.set_name}` : ''}{s.number ? ` #${s.number}` : ''}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {error && (
           <div style={{
