@@ -304,11 +304,27 @@ function makeTcgcsvLister(game) {
 async function listSports(setId) {
   const id = String(setId || '').trim().toLowerCase();
   if (!id) return null;
-  const cards = await db.all(
-    `SELECT id, set_name, number FROM card_cache WHERE game = 'sports' AND LOWER(set_id) = ?`,
+  const rows = await db.all(
+    `SELECT id, name, set_name, number, rarity, image_url FROM card_cache WHERE game = 'sports' AND LOWER(set_id) = ?`,
     [id]
   );
-  if (!cards.length) return null;
+  if (!rows.length) return null;
+  // Deduplicate rows that share the same (number, parallel/rarity) — e.g. if a
+  // card was scanned twice before checklist matching existed — preferring a row
+  // that already has card art and a deterministic checklist ID.
+  const byKey = new Map();
+  for (const c of rows) {
+    const numKey = String(c.number || '').trim().toLowerCase();
+    const rarKey = String(c.rarity || 'Base').trim().toLowerCase();
+    const key = numKey ? `${numKey}|${rarKey}` : `name:${String(c.name || '').trim().toLowerCase()}|${rarKey}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, c);
+    } else if (!prev.image_url && c.image_url) {
+      byKey.set(key, c);
+    }
+  }
+  const cards = [...byKey.values()];
   // Natural sort by collector number so #2 comes before #10, and prefixed inserts
   // (US1, US2, US10) stay grouped cleanly.
   cards.sort((a, b) => String(a.number || '').localeCompare(String(b.number || ''), undefined, { numeric: true, sensitivity: 'base' }));

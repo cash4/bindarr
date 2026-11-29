@@ -261,6 +261,12 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         }
 
         const c = data.card;
+        const provider = data.provider || 'gemini';
+        const fallbackUsed = !!data.fallback_used;
+        const fallbackReason = data.fallback_reason || '';
+        const providerLabel = provider === 'cardsight'
+          ? 'CardSight'
+          : (fallbackUsed ? 'Gemini (fallback)' : 'Gemini');
         const canAutoAdd = autoAddRef.current
           && c.confidence === 'high'
           && c.front_back_match !== false
@@ -281,8 +287,16 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               backImage: item.backImage || undefined,
             });
             if (unmountedRef.current) return;
-            setRecent((prev) => [saved.card, ...prev].slice(0, 12));
-            showToast && showToast(t('sports.autoAddedToast', { name: saved.card?.name || c.player }));
+            setRecent((prev) => [{
+              ...saved.card,
+              preview: item.frontImage,
+              provider,
+              fallback_used: fallbackUsed,
+              market_value: c.market_value ?? null,
+            }, ...prev].slice(0, 12));
+            showToast && showToast(t('sports.autoAddedToast', {
+              name: `${saved.card?.name || c.player} (${providerLabel})`,
+            }));
             onAddSuccess && onAddSuccess();
             return;
           } catch (saveErr) {
@@ -292,6 +306,9 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               frontImage: item.frontImage,
               backImage: item.backImage,
               card: c,
+              provider,
+              fallback_used: fallbackUsed,
+              fallback_reason: fallbackReason,
               error: saveErr.message || t('sports.errSave'),
             }]);
             return;
@@ -304,6 +321,9 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           frontImage: item.frontImage,
           backImage: item.backImage,
           card: c,
+          provider,
+          fallback_used: fallbackUsed,
+          fallback_reason: fallbackReason,
           error: '',
         }]);
       } finally {
@@ -369,7 +389,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         frontImage: reviewForm.frontImage || undefined,
         backImage: reviewForm.backImage || undefined,
       });
-      setRecent((prev) => [saved.card, ...prev].slice(0, 12));
+      setRecent((prev) => [{
+        ...saved.card,
+        preview: reviewForm.frontImage || saved.card?.image_url,
+        provider: activeReviewItem?.provider || 'manual',
+        fallback_used: !!activeReviewItem?.fallback_used,
+        market_value: reviewForm.market_value !== '' ? Number(reviewForm.market_value) : null,
+      }, ...prev].slice(0, 12));
       showToast && showToast(t('sports.addedToast', { name: saved.card?.name || reviewForm.player }));
       onAddSuccess && onAddSuccess();
       dismissReview(activeReviewId);
@@ -894,15 +920,27 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                         <img src={item.backImage} alt="Back" style={{ width: '36px', height: '50px', objectFit: 'cover', borderRadius: '4px' }} />
                       )}
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: '0.86rem', color: 'var(--text-strong)' }}>
-                          {item.card?.player || t('sports.unknownPlayer')}
-                          {item.card?.set_name ? ` — ${item.card.set_name}` : ''}
-                          {item.card?.number ? ` #${item.card.number}` : ''}
+                        <div style={{ fontWeight: 600, fontSize: '0.86rem', color: 'var(--text-strong)', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <span>
+                            {item.card?.player || t('sports.unknownPlayer')}
+                            {item.card?.set_name ? ` — ${item.card.set_name}` : ''}
+                            {item.card?.number ? ` #${item.card.number}` : ''}
+                          </span>
+                          {item.provider && (
+                            <span style={{
+                              fontSize: '0.68rem', padding: '0.1rem 0.4rem', borderRadius: '999px',
+                              background: item.provider === 'cardsight' ? 'rgba(34,197,94,0.16)' : 'rgba(251,191,36,0.16)',
+                              color: item.provider === 'cardsight' ? '#4ade80' : '#fbbf24',
+                              border: `1px solid ${item.provider === 'cardsight' ? 'rgba(34,197,94,0.4)' : 'rgba(251,191,36,0.4)'}`,
+                            }}>
+                              {item.provider === 'cardsight' ? 'CardSight' : (item.fallback_used ? 'Gemini (fallback)' : 'Gemini')}
+                            </span>
+                          )}
                         </div>
                         <div style={{ fontSize: '0.76rem', color: isMismatch || item.error ? '#f87171' : 'var(--text-secondary)' }}>
                           {isMismatch
                             ? (item.card.mismatch_reason || t('sports.mismatchWarning'))
-                            : (item.error || t('sports.confidence', { level: item.card?.confidence || 'low' }))}
+                            : (item.error || `${t('sports.confidence', { level: item.card?.confidence || 'low' })}${item.fallback_reason ? ` · ${item.fallback_reason}` : ''}`)}
                         </div>
                       </div>
                     </div>
@@ -1048,14 +1086,33 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             <CheckCircle2 size={15} style={{ color: '#22c55e' }} />
             <span>{t('sports.recentTitle')}</span>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-            {recent.map((c) => (
-              <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                {c.image_url && (
-                  <img src={c.image_url} alt={c.name} style={{ width: '28px', height: '38px', objectFit: 'cover', borderRadius: '4px' }} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+            {recent.map((c, idx) => (
+              <div key={`${c.id}-${idx}`} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+                {(c.preview || c.image_url) && (
+                  <img
+                    src={c.preview || c.image_url}
+                    alt={c.name}
+                    style={{ width: '32px', height: '44px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--border-subtle)', flexShrink: 0 }}
+                  />
                 )}
                 <span style={{ color: 'var(--text-strong)', fontWeight: 500 }}>{c.name}</span>
                 <span>{c.set_name}{c.number ? ` #${c.number}` : ''}</span>
+                {c.provider && (
+                  <span style={{
+                    fontSize: '0.68rem', padding: '0.1rem 0.45rem', borderRadius: '999px',
+                    background: c.provider === 'cardsight' ? 'rgba(34,197,94,0.16)' : 'rgba(251,191,36,0.16)',
+                    color: c.provider === 'cardsight' ? '#4ade80' : '#fbbf24',
+                    border: `1px solid ${c.provider === 'cardsight' ? 'rgba(34,197,94,0.4)' : 'rgba(251,191,36,0.4)'}`,
+                  }}>
+                    {c.provider === 'cardsight' ? 'CardSight' : (c.fallback_used ? 'Gemini (fallback)' : 'Gemini')}
+                  </span>
+                )}
+                {c.market_value != null && c.market_value > 0 && (
+                  <span style={{ fontSize: '0.74rem', color: '#4ade80', fontWeight: 600 }}>
+                    ${Number(c.market_value).toFixed(2)}
+                  </span>
+                )}
               </div>
             ))}
           </div>

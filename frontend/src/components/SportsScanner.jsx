@@ -160,6 +160,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   const [identifying, setIdentifying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confidence, setConfidence] = useState(null);
+  const [identifiedBy, setIdentifiedBy] = useState(null); // { provider, fallbackUsed }
   const [error, setError] = useState('');
   const [form, setForm] = useState(EMPTY_FORM);
   const [recent, setRecent] = useState([]);
@@ -237,6 +238,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         notes: c.notes || '',
       }));
       setConfidence(c.confidence || 'medium');
+      setIdentifiedBy({ provider: data?.provider || 'gemini', fallbackUsed: !!data?.fallback_used });
       showToast && showToast(t('sports.identifiedToast', { player: c.player || t('sports.unknownPlayer') }));
     } catch (err) {
       setError(err.message || t('sports.errIdentify'));
@@ -272,7 +274,12 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         backImage: backImage || undefined,
       });
       showToast && showToast(t('sports.addedToast', { name: data?.card?.name || form.player }));
-      setRecent((prev) => [data.card, ...prev].slice(0, 8));
+      setRecent((prev) => [{
+        ...data.card,
+        preview: frontImage || data.card?.image_url,
+        provider: identifiedBy?.provider || null,
+        fallback_used: !!identifiedBy?.fallbackUsed,
+      }, ...prev].slice(0, 8));
       onAddSuccess && onAddSuccess();
       resetForm();
     } catch (err) {
@@ -486,6 +493,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
               border: '1px solid var(--border-subtle)',
               color: 'var(--text-strong)',
             }}>
+              {identifiedBy?.provider === 'cardsight' ? 'CardSight · ' : (identifiedBy?.fallbackUsed ? 'Gemini (fallback) · ' : 'Gemini · ')}
               {t('sports.confidence', { level: confidence })}
             </span>
           )}
@@ -800,10 +808,10 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
                 <span>{t('sports.recentTitle')}</span>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                {recent.map((c) => (
-                  <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                    {c.image_url && (
-                      <img src={c.image_url} alt={c.name} style={{ width: '28px', height: '38px', objectFit: 'cover', borderRadius: '4px' }} />
+                {recent.map((c, idx) => (
+                  <div key={`${c.id}-${idx}`} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                    {(c.preview || c.image_url) && (
+                      <img src={c.preview || c.image_url} alt={c.name} style={{ width: '32px', height: '44px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--border-subtle)' }} />
                     )}
                     <span style={{ color: 'var(--text-strong)', fontWeight: 500 }}>{c.name}</span>
                     <span>{c.set_name}{c.number ? ` #${c.number}` : ''}</span>

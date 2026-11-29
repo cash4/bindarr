@@ -153,8 +153,8 @@ async function main() {
     const cached = await db.get(`SELECT * FROM card_cache WHERE id = ?`, [created.card_id]);
     assert.strictEqual(cached.game, 'sports');
     assert.strictEqual(cached.supertype, 'Baseball');
-    assert.ok(cached.image_url.startsWith('/api/card-art/sports-'));
-    assert.ok(cached.image_url_back.endsWith('_back'));
+    assert.ok(cached.image_url.startsWith('/api/card-art/sports-') && cached.image_url.endsWith('.png'));
+    assert.ok(cached.image_url_back.endsWith('_back.png'));
 
     const rows = await db.all(`SELECT * FROM collection WHERE card_id = ? AND user_id = ?`, [created.card_id, userId]);
     assert.strictEqual(rows.length, 1);

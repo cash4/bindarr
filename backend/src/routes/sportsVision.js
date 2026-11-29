@@ -167,29 +167,35 @@ function normalizeCardsightDetection(det, requestedSport) {
   const grade = grader !== 'Raw' && Number.isFinite(rawGrade) && rawGrade >= 1 && rawGrade <= 10 ? rawGrade : null;
   const certNumber = grader !== 'Raw' ? cleanText(slab?.certNumber || slab?.cert_number || '', 64) : '';
 
-  return {
-    sport,
-    player: cleanText(card.name || card.player || card.playerName, 120),
-    year,
-    brand,
-    set_name: setName,
-    number: cleanText(card.number || card.cardNumber, 40).replace(/^#/, ''),
-    team: cleanText(card.team || card.teamName, 80),
-    parallel,
-    serial_number: cleanText(card.serialNumber || card.serial_number || card.numberedTo, 32),
-    is_rookie: isRookie,
-    is_auto: isAuto,
-    is_relic: isRelic,
-    notes: cleanText(card.notes || '', 300),
-    confidence: normalizeCardsightConfidence(det?.confidence),
-    front_back_match: true,
-    mismatch_reason: '',
-    cardsight_id: cleanText(card.id, 80) || null,
-    market_value: marketValue,
-    grader,
-    grade,
-    cert_number: certNumber,
-  };
+    const stockImageUrl = cleanText(
+      card.imageUrl || card.image_url || card.image || card.images?.front || det?.imageUrl || '',
+      500
+    );
+
+    return {
+      sport,
+      player: cleanText(card.name || card.player || card.playerName, 120),
+      year,
+      brand,
+      set_name: setName,
+      number: cleanText(card.number || card.cardNumber, 40).replace(/^#/, ''),
+      team: cleanText(card.team || card.teamName, 80),
+      parallel,
+      serial_number: cleanText(card.serialNumber || card.serial_number || card.numberedTo, 32),
+      is_rookie: isRookie,
+      is_auto: isAuto,
+      is_relic: isRelic,
+      notes: cleanText(card.notes || '', 300),
+      confidence: normalizeCardsightConfidence(det?.confidence),
+      front_back_match: true,
+      mismatch_reason: '',
+      cardsight_id: cleanText(card.id, 80) || null,
+      stock_image_url: /^https?:\/\//i.test(stockImageUrl) ? stockImageUrl : '',
+      market_value: marketValue,
+      grader,
+      grade,
+      cert_number: certNumber,
+    };
 }
 
 async function identifyWithCardSight({ front, sport, apiKey }) {
@@ -440,14 +446,16 @@ router.post('/cards', async (req, res) => {
       const front = parseDataUrl(body.frontImage);
       if (!front) return res.status(400).json({ error: 'Invalid front image.' });
       await cardArt.save(cardId, front.buffer);
-      imageUrl = `/api/card-art/${encodeURIComponent(cardId)}`;
+      imageUrl = `/api/card-art/${encodeURIComponent(cardId)}.png`;
+    } else if (!imageUrl && typeof body.stock_image_url === 'string' && /^https?:\/\//i.test(body.stock_image_url.trim())) {
+      imageUrl = body.stock_image_url.trim().slice(0, 500);
     }
     if (body.backImage) {
       const back = parseDataUrl(body.backImage);
       if (!back) return res.status(400).json({ error: 'Invalid back image.' });
       const backId = `${cardId}_back`;
       await cardArt.save(backId, back.buffer);
-      imageUrlBack = `/api/card-art/${encodeURIComponent(backId)}`;
+      imageUrlBack = `/api/card-art/${encodeURIComponent(backId)}.png`;
     }
 
     const displayName = parallel && parallel !== 'Base' ? `${player} (${parallel})` : player;
