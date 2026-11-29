@@ -151,11 +151,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     refreshAutoState();
   });
 
-  const enqueuePair = useCallback((frontImage, backImage = null) => {
-    setQueue((prev) => [...prev, { id: uid(), frontImage, backImage }]);
+  const enqueuePair = useCallback((frontImage, backImage = null, identifyImage = null) => {
+    setQueue((prev) => [...prev, { id: uid(), frontImage, backImage, identifyImage }]);
   }, []);
 
-  // Capture current card from camera, perspective-cropped tightly to JUST the card.
+  // Capture current card from camera:
+  // - `cropped`: perspective-straightened card-only JPEG for saving as collection art
+  // - `framed`: natural-margin guide-box JPEG for CardSight's card detector
   const captureCurrentCard = useCallback(() => {
     const v = videoRef.current;
     const guideEl = document.querySelector('.scan-card-guide');
@@ -164,11 +166,11 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     const fullCanvas = buildFramedCanvas(v, guideEl, 0);
     if (!fullCanvas) return;
 
+    const framed = fullCanvas.toDataURL('image/jpeg', 0.9);
     // Perspective-warp the detected 4 corners to a straight, card-only rectangle
     // (750x1050 portrait or 1050x750 landscape). Fall back to guide crop if no quad.
     const quad = lastRawQuad.current;
-    const cropped = (quad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef))
-      || fullCanvas.toDataURL('image/jpeg', 0.9);
+    const cropped = (quad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef)) || framed;
 
     // Disarm auto-capture until card slides out or flips
     autoArmed.current = false;
@@ -184,11 +186,11 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
 
     if (captureModeRef.current === 'single') {
       if (!pendingFrontRef.current) {
-        setPendingFront(cropped);
+        setPendingFront({ cropped, framed });
       } else {
         const front = pendingFrontRef.current;
         setPendingFront(null);
-        enqueuePair(front, cropped);
+        enqueuePair(front.cropped, cropped, front.framed);
         signal('done');
       }
       return;
@@ -196,7 +198,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
 
     // Stack mode
     if (stackPhaseRef.current === 'fronts') {
-      setStackFronts((prev) => [...prev, { id: uid(), image: cropped }]);
+      setStackFronts((prev) => [...prev, { id: uid(), image: cropped, framed }]);
     } else if (stackPhaseRef.current === 'backs') {
       setStackBacks((prev) => {
         const next = [...prev, { id: uid(), image: cropped }];
@@ -231,6 +233,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           try {
             const resp = await sendJson('/api/sports/identify', 'POST', {
               frontImage: item.frontImage,
+              identifyImage: item.identifyImage || undefined,
               backImage: item.backImage || undefined,
               sport: scanSportRef.current,
             });
@@ -435,10 +438,10 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
 
   const submitStackPairs = (frontsOnly = false) => {
     if (frontsOnly) {
-      stackFronts.forEach((f) => enqueuePair(f.image, null));
+      stackFronts.forEach((f) => enqueuePair(f.image, null, f.framed || null));
     } else {
       stackPairs.forEach((p) => {
-        if (p.front) enqueuePair(p.front.image, p.back?.image || null);
+        if (p.front) enqueuePair(p.front.image, p.back?.image || null, p.front.framed || null);
       });
     }
     setStackFronts([]);
@@ -508,7 +511,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           pendingFront ? (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                <img src={pendingFront} alt="Front" style={{ width: '34px', height: '48px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--border-subtle)' }} />
+                <img src={pendingFront.cropped} alt="Front" style={{ width: '34px', height: '48px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--border-subtle)' }} />
                 <div>
                   <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--accent-yellow)' }}>{t('sports.flipForBackTitle')}</div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>{t('sports.flipForBackHint')}</div>
@@ -523,7 +526,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                   onClick={() => {
                     const f = pendingFront;
                     setPendingFront(null);
-                    enqueuePair(f, null);
+                    enqueuePair(f.cropped, null, f.framed);
                   }}
                 >
                   <Sparkles size={13} />
@@ -1029,8 +1032,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                         </div>
                       )}
 
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.6rem' }}>
-                        <div style={{ gridColumn: 'span 2' }}>
+                      <div className="sports-form-grid">
+                        <div className="sports-form-wide">
                           <label style={fieldLabelStyle}>{t('sports.player')}</label>
                           <input className="input-control" required value={reviewForm.player} onChange={(e) => setReviewForm((f) => ({ ...f, player: e.target.value }))} />
                         </div>
@@ -1044,7 +1047,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                           <label style={fieldLabelStyle}>{t('sports.year')}</label>
                           <input className="input-control" value={reviewForm.year} onChange={(e) => setReviewForm((f) => ({ ...f, year: e.target.value }))} />
                         </div>
-                        <div style={{ gridColumn: 'span 2' }}>
+                        <div className="sports-form-wide">
                           <label style={fieldLabelStyle}>{t('sports.setName')}</label>
                           <input className="input-control" value={reviewForm.set_name} onChange={(e) => setReviewForm((f) => ({ ...f, set_name: e.target.value }))} />
                         </div>

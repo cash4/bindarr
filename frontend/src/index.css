@@ -3892,3 +3892,26 @@ button, input, select, textarea {
     padding: 0.5rem 0.25rem;
   }
 }
+
+/* Sports Scanner forms: prevent input/select intrinsic widths from overflowing CSS grid cells. */
+.sports-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.75rem;
+}
+.sports-form-grid > * {
+  min-width: 0;
+}
+.sports-form-grid .input-control,
+.sports-form-grid .select-control,
+.sports-form-full .input-control,
+.sports-form-full .select-control {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+@media (min-width: 600px) {
+  .sports-form-grid .sports-form-wide {
+    grid-column: span 2;
+  }
+}

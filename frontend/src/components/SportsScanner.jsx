@@ -337,7 +337,6 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   };
 
   const fieldLabelStyle = { display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' };
-  const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' };
 
   return (
     <div style={{ maxWidth: '860px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -417,8 +416,8 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
             </div>
           )}
 
-          <div style={gridStyle}>
-            <div style={{ gridColumn: 'span 2' }}>
+          <div className="sports-form-grid">
+            <div className="sports-form-wide">
               <label style={fieldLabelStyle} htmlFor="sports-csv-set">{t('sports.setName')}</label>
               <input
                 id="sports-csv-set"
@@ -464,7 +463,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
             </label>
           </div>
 
-          <div>
+          <div className="sports-form-full">
             <label style={fieldLabelStyle} htmlFor="sports-csv-text">{t('sports.csvPasteLabel')}</label>
             <textarea
               id="sports-csv-text"
@@ -605,8 +604,8 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
           </div>
         )}
 
-        <div style={gridStyle}>
-          <div style={{ gridColumn: 'span 2' }}>
+        <div className="sports-form-grid">
+          <div className="sports-form-wide">
             <label style={fieldLabelStyle} htmlFor="sports-player">{t('sports.player')}</label>
             <input
               id="sports-player"
@@ -651,7 +650,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
               onChange={(e) => setField('brand', e.target.value)}
             />
           </div>
-          <div style={{ gridColumn: 'span 2' }}>
+          <div className="sports-form-wide">
             <label style={fieldLabelStyle} htmlFor="sports-set">{t('sports.setName')}</label>
             <input
               id="sports-set"
@@ -723,7 +722,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
           </label>
         </div>
 
-        <div style={gridStyle}>
+        <div className="sports-form-grid">
           <div>
             <label style={fieldLabelStyle} htmlFor="sports-qty">{t('sports.quantity')}</label>
             <input
@@ -826,7 +825,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
           )}
         </div>
 
-        <div>
+        <div className="sports-form-full">
           <label style={fieldLabelStyle} htmlFor="sports-notes">{t('sports.notes')}</label>
           <input
             id="sports-notes"

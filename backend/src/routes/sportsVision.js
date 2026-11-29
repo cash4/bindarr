@@ -370,6 +370,7 @@ router.post('/identify', async (req, res) => {
   if (!front) {
     return res.status(400).json({ error: 'A valid front card image (JPEG, PNG, or WebP) is required.' });
   }
+  const identifyImg = req.body?.identifyImage ? parseDataUrl(req.body.identifyImage) : null;
   const back = req.body?.backImage ? parseDataUrl(req.body.backImage) : null;
   if (req.body?.backImage && !back) {
     return res.status(400).json({ error: 'Back card image must be a valid JPEG, PNG, or WebP.' });
@@ -380,10 +381,12 @@ router.post('/identify', async (req, res) => {
   const model = cleanText(process.env.GEMINI_VISION_MODEL, 80) || DEFAULT_MODEL;
 
   // 1. Default to CardSight AI when configured (unless caller explicitly requested Gemini).
+  // CardSight's own card detector works best with a small margin around the card
+  // (`identifyImg`), while the tightly cropped `front` is saved as collection art.
   let csResult = null;
   let fallbackReason = '';
   if (cardsightKey && preferredProvider !== 'gemini') {
-    csResult = await identifyWithCardSight({ front, sport: requestedSport, apiKey: cardsightKey });
+    csResult = await identifyWithCardSight({ front: identifyImg || front, sport: requestedSport, apiKey: cardsightKey });
     const acceptable = csResult.ok
       && !!csResult.card.player
       && (csResult.card.confidence === 'high' || (!geminiKey && csResult.card.confidence === 'medium'));
