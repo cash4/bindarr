@@ -239,11 +239,25 @@ router.post('/cards', async (req, res) => {
     if (extraNotes) noteParts.push(extraNotes);
     const notes = noteParts.join(' · ');
 
-    const cardId = `sports-${crypto.randomUUID()}`;
     const setId = `sports-${slugify(setName)}`;
+    // If this set already has a checklist card matching (set_id, number, parallel),
+    // link to that existing checklist row so Browse flips it from Missing -> Owned
+    // and attaches the scanned front/back photos to it.
+    let existing = null;
+    if (number) {
+      existing = await db.get(
+        `SELECT id, image_url, image_url_back, price_trend
+           FROM card_cache
+          WHERE game = 'sports' AND LOWER(set_id) = LOWER(?) AND LOWER(number) = LOWER(?)
+            AND LOWER(COALESCE(rarity, 'Base')) = LOWER(?)
+          LIMIT 1`,
+        [setId, number, parallel]
+      );
+    }
+    const cardId = existing ? existing.id : `sports-${crypto.randomUUID()}`;
 
-    let imageUrl = '';
-    let imageUrlBack = null;
+    let imageUrl = existing?.image_url || '';
+    let imageUrlBack = existing?.image_url_back || null;
     if (body.frontImage) {
       const front = parseDataUrl(body.frontImage);
       if (!front) return res.status(400).json({ error: 'Invalid front image.' });
@@ -260,17 +274,37 @@ router.post('/cards', async (req, res) => {
 
     const displayName = parallel && parallel !== 'Base' ? `${player} (${parallel})` : player;
     const ids = await db.withTransaction(async () => {
-      await db.run(
-        `INSERT INTO card_cache (
-           id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
-           image_url, image_url_back, price_trend, price_currency, game, language
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', 'sports', 'English')`,
-        [
-          cardId, displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
-          parallel, setId, setName, number,
-          imageUrl, imageUrlBack, marketValue || 0,
-        ]
-      );
+      if (existing) {
+        await db.run(
+          `UPDATE card_cache
+              SET name = COALESCE(NULLIF(?, ''), name),
+                  supertype = ?,
+                  subtypes = ?,
+                  types = ?,
+                  image_url = COALESCE(NULLIF(?, ''), image_url),
+                  image_url_back = COALESCE(NULLIF(?, ''), image_url_back),
+                  price_trend = CASE WHEN ? IS NOT NULL THEN ? ELSE price_trend END
+            WHERE id = ?`,
+          [
+            displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
+            imageUrl, imageUrlBack, marketValue, marketValue, cardId,
+          ]
+        );
+      } else {
+        await db.run(
+          `INSERT INTO card_cache (
+             id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
+             image_url, image_url_back, price_trend, price_currency, game, language
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', 'sports', 'English')`,
+          [
+            cardId, displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
+            parallel, setId, setName, number,
+            imageUrl, imageUrlBack, marketValue || 0,
+          ]
+        );
+      }
+
+      await upsertSportsSet({ setId, setName, sport, year });
 
       const inserted = [];
       for (let i = 0; i < qty; i += 1) {
@@ -294,6 +328,7 @@ router.post('/cards', async (req, res) => {
       id: ids[ids.length - 1],
       ids,
       card_id: cardId,
+      matched_checklist: !!existing,
       card: {
         id: cardId,
         name: displayName,
@@ -313,6 +348,197 @@ router.post('/cards', async (req, res) => {
     }
     console.error('Create sports card failed:', err.message);
     res.status(500).json({ error: 'Failed to save sports card.' });
+  }
+});
+
+// Upsert a sports set into the `sets` table so Browse (Set Completion) lists it
+// with an accurate total card count.
+async function upsertSportsSet({ setId, setName, sport, year }) {
+  const countRow = await db.get(
+    `SELECT COUNT(*) AS n FROM card_cache WHERE game = 'sports' AND LOWER(set_id) = LOWER(?)`,
+    [setId]
+  );
+  const total = countRow ? countRow.n : 0;
+  const releaseDate = year && /^\d{4}/.test(year) ? `${year.slice(0, 4)}-01-01` : '';
+  await db.run(
+    `INSERT INTO sets (id, name, series, printed_total, total, release_date, game)
+     VALUES (?, ?, ?, ?, ?, ?, 'sports')
+     ON CONFLICT(id) DO UPDATE SET
+       name = COALESCE(NULLIF(excluded.name, ''), sets.name),
+       series = COALESCE(NULLIF(excluded.series, ''), sets.series),
+       printed_total = excluded.printed_total,
+       total = excluded.total,
+       release_date = COALESCE(NULLIF(excluded.release_date, ''), sets.release_date)`,
+    [setId, setName, sport || 'Sports', total, total, releaseDate]
+  );
+}
+
+// RFC-4180 CSV parser (handles quoted fields, escaped "", and CRLF/LF).
+function parseCsvRows(text) {
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"' && src[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && src[i + 1] === '\n') i += 1;
+      row.push(field.trim());
+      if (row.some(cell => cell !== '')) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  row.push(field.trim());
+  if (row.some(cell => cell !== '')) rows.push(row);
+  return rows;
+}
+
+const MAX_CHECKLIST_ROWS = 5000;
+
+function findColumn(headers, candidates) {
+  const norm = headers.map(h => h.toLowerCase().replace(/[^a-z0-9#]+/g, ' ').trim());
+  for (const cand of candidates) {
+    const idx = norm.indexOf(cand);
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
+// Import a CSV checklist to build a Sports set in Browse (Set Completion).
+// Accepts flexible column headers (TCDB, Beckett, Cardboard Connection, or custom):
+//   number / # / card # / no, player / name / card name / description,
+//   optional: team, parallel / variant / rarity, rookie / rc / notes, owned / qty.
+router.post('/sets/import-csv', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const setName = cleanText(body.set_name, 140);
+    if (!setName) return res.status(400).json({ error: 'Set name is required.' });
+    const sportRaw = cleanText(body.sport, 40);
+    const sport = VALID_SPORTS.find(s => s.toLowerCase() === sportRaw.toLowerCase()) || 'Baseball';
+    const year = cleanText(body.year, 10).replace(/[^0-9-]/g, '');
+    const csvText = typeof body.csv === 'string' ? body.csv : '';
+    if (!csvText.trim()) return res.status(400).json({ error: 'CSV content is required.' });
+
+    const rows = parseCsvRows(csvText);
+    if (rows.length < 2) {
+      return res.status(400).json({ error: 'CSV must include a header row and at least one card row.' });
+    }
+    const headers = rows[0];
+    const dataRows = rows.slice(1, MAX_CHECKLIST_ROWS + 1);
+
+    const colNum = findColumn(headers, ['number', 'card number', 'card #', '#', 'no', 'card no', 'num']);
+    const colPlayer = findColumn(headers, ['player', 'name', 'card name', 'player name', 'description', 'title', 'subject']);
+    const colTeam = findColumn(headers, ['team', 'club', 'school']);
+    const colParallel = findColumn(headers, ['parallel', 'variant', 'rarity', 'insert', 'subset']);
+    const colRookie = findColumn(headers, ['rookie', 'rc', 'is rookie']);
+    const colNotes = findColumn(headers, ['notes', 'note', 'attributes', 'flags']);
+    const colOwned = findColumn(headers, ['owned', 'qty', 'quantity', 'have', 'count']);
+
+    if (colPlayer === -1) {
+      return res.status(400).json({
+        error: 'CSV header must include a Player or Name column (e.g. "Number,Player,Team").',
+      });
+    }
+
+    const setId = `sports-${slugify(setName)}`;
+    const importOwned = body.import_owned !== false;
+
+    const result = await db.withTransaction(async () => {
+      let imported = 0;
+      let ownedAdded = 0;
+
+      for (let i = 0; i < dataRows.length; i += 1) {
+        const r = dataRows[i];
+        const player = cleanText(r[colPlayer], 120);
+        if (!player) continue;
+        const number = colNum !== -1 ? cleanText(r[colNum], 40).replace(/^#/, '') : String(i + 1);
+        const team = colTeam !== -1 ? cleanText(r[colTeam], 80) : '';
+        const parallel = (colParallel !== -1 && cleanText(r[colParallel], 80)) || 'Base';
+        const rookieVal = colRookie !== -1 ? String(r[colRookie] || '').toLowerCase() : '';
+        const notesVal = colNotes !== -1 ? cleanText(r[colNotes], 300) : '';
+        const isRookie = /^(1|true|yes|y|rc)$/i.test(rookieVal) || /\brc\b/i.test(notesVal);
+
+        const numSlug = slugify(number || `row-${i + 1}`);
+        const parSlug = parallel.toLowerCase() !== 'base' ? `-${slugify(parallel).slice(0, 20)}` : '';
+        const cardId = `${setId}-${numSlug}${parSlug}`;
+
+        const tags = [];
+        if (team) tags.push(team);
+        if (parallel !== 'Base') tags.push(parallel);
+        if (isRookie) tags.push('Rookie');
+
+        const displayName = parallel !== 'Base' ? `${player} (${parallel})` : player;
+
+        await db.run(
+          `INSERT INTO card_cache (
+             id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
+             image_url, price_trend, price_currency, game, language
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 'USD', 'sports', 'English')
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             supertype = excluded.supertype,
+             subtypes = excluded.subtypes,
+             types = excluded.types,
+             rarity = excluded.rarity,
+             set_name = excluded.set_name,
+             number = excluded.number`,
+          [
+            cardId, displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
+            parallel, setId, setName, number,
+          ]
+        );
+        imported += 1;
+
+        if (importOwned && colOwned !== -1) {
+          const rawQty = parseInt(r[colOwned], 10);
+          if (Number.isInteger(rawQty) && rawQty > 0) {
+            const qty = Math.min(99, rawQty);
+            const printing = parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal';
+            for (let k = 0; k < qty; k += 1) {
+              await db.run(
+                `INSERT INTO collection (
+                   card_id, user_id, quantity, condition, printing, language,
+                   purchase_price, grader, notes, list_type, game
+                 ) VALUES (?, ?, 1, 'Near Mint', ?, 'English', 0, 'Raw', ?, 'collection', 'sports')`,
+                [cardId, req.user.id, printing, notesVal]
+              );
+              ownedAdded += 1;
+            }
+          }
+        }
+      }
+
+      await upsertSportsSet({ setId, setName, sport, year });
+      return { imported, ownedAdded };
+    });
+
+    res.status(201).json({
+      set_id: setId,
+      set_name: setName,
+      imported: result.imported,
+      owned_added: result.ownedAdded,
+    });
+  } catch (err) {
+    console.error('Sports CSV checklist import failed:', err.message);
+    res.status(500).json({ error: 'Failed to import sports checklist CSV.' });
   }
 });
 

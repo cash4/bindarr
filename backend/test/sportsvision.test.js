@@ -181,6 +181,61 @@ async function main() {
     assert.strictEqual(multi.ids.length, 2);
     assert.strictEqual(rows[0].market_value, 250);
 
+    // 5. Import CSV checklist for Browse (Set Completion) and smart-link a scanned card.
+    const csv = [
+      'Number,Player,Team,Rookie,Owned',
+      '1,Aaron Judge,New York Yankees,No,1',
+      '10,Elly De La Cruz,Cincinnati Reds,RC,0',
+      '2,Mookie Betts,Los Angeles Dodgers,,0',
+    ].join('\n');
+    r = await fetch(`${base}/sets/import-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        set_name: '2024 Topps Series 1',
+        sport: 'Baseball',
+        year: '2024',
+        csv,
+      }),
+    });
+    assert.strictEqual(r.status, 201);
+    const imp = await r.json();
+    assert.strictEqual(imp.imported, 3);
+    assert.strictEqual(imp.owned_added, 1);
+
+    const setRow = await db.get(`SELECT * FROM sets WHERE id = ? AND game = 'sports'`, [imp.set_id]);
+    assert.ok(setRow, 'set inserted into sets table');
+    assert.strictEqual(setRow.total, 3);
+
+    const setListing = require('../src/setListing');
+    assert.strictEqual(setListing.supports('sports'), true);
+    const listing = await setListing.getListing('sports', imp.set_id, 'en');
+    assert.strictEqual(listing.ids.length, 3);
+    assert.ok(listing.ids[0].endsWith('-1'), 'natural sort #1 first');
+    assert.ok(listing.ids[1].endsWith('-2'), 'natural sort #2 before #10');
+    assert.ok(listing.ids[2].endsWith('-10'), 'natural sort #10 last');
+
+    // Scanning/adding card #10 links to the existing checklist card and attaches art.
+    r = await fetch(`${base}/cards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sport: 'Baseball',
+        player: 'Elly De La Cruz',
+        year: '2024',
+        set_name: '2024 Topps Series 1',
+        number: '10',
+        parallel: 'Base',
+        frontImage: TINY_PNG,
+      }),
+    });
+    assert.strictEqual(r.status, 201);
+    const linked = await r.json();
+    assert.strictEqual(linked.matched_checklist, true);
+    assert.strictEqual(linked.card_id, listing.ids[2]);
+    const updatedCard = await db.get(`SELECT image_url FROM card_cache WHERE id = ?`, [linked.card_id]);
+    assert.ok(updatedCard.image_url.startsWith('/api/card-art/'));
+
     console.log('sportsvision.test.js: all assertions passed');
   } finally {
     sportsRouter._setFetch(null);

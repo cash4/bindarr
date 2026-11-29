@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info, ScanLine, FileImage } from 'lucide-react';
+import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info, ScanLine, FileImage, FileSpreadsheet } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 import { isGameEnabled } from '../utils/games';
@@ -153,7 +153,7 @@ function PhotoSlot({ label, hint, image, onPick, onClear, disabled }) {
 
 export default function SportsScanner({ active = true, onAddSuccess, showToast }) {
   const { t } = useT();
-  const [entryMode, setEntryMode] = useState('live'); // 'live' | 'manual'
+  const [entryMode, setEntryMode] = useState('live'); // 'live' | 'manual' | 'csv'
   const [status, setStatus] = useState(null);
   const [frontImage, setFrontImage] = useState('');
   const [backImage, setBackImage] = useState('');
@@ -163,6 +163,17 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   const [error, setError] = useState('');
   const [form, setForm] = useState(EMPTY_FORM);
   const [recent, setRecent] = useState([]);
+
+  // CSV Set Checklist import state
+  const [csvSetName, setCsvSetName] = useState('');
+  const [csvSport, setCsvSport] = useState('Baseball');
+  const [csvYear, setCsvYear] = useState('');
+  const [csvText, setCsvText] = useState('');
+  const [csvFileName, setCsvFileName] = useState('');
+  const [csvImportOwned, setCsvImportOwned] = useState(true);
+  const [csvImporting, setCsvImporting] = useState(false);
+  const [csvResult, setCsvResult] = useState(null);
+  const [csvError, setCsvError] = useState('');
 
   const sportsEnabled = isGameEnabled('sports');
 
@@ -266,6 +277,44 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
     }
   };
 
+  const handleCsvFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCsvFileName(file.name);
+    if (!csvSetName.trim()) {
+      setCsvSetName(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim());
+    }
+    const reader = new FileReader();
+    reader.onload = () => setCsvText(String(reader.result || ''));
+    reader.onerror = () => setCsvError(t('sports.errReadPhoto'));
+    reader.readAsText(file);
+  };
+
+  const handleCsvImport = async (e) => {
+    e.preventDefault();
+    if (!csvSetName.trim() || !csvText.trim()) return;
+    setCsvImporting(true);
+    setCsvError('');
+    setCsvResult(null);
+    try {
+      const { data } = await sendJson('/api/sports/sets/import-csv', 'POST', {
+        set_name: csvSetName.trim(),
+        sport: csvSport,
+        year: csvYear.trim(),
+        csv: csvText,
+        import_owned: csvImportOwned,
+      });
+      setCsvResult(data);
+      showToast && showToast(t('sports.csvImportedToast', { count: data.imported, set: data.set_name }));
+      onAddSuccess && onAddSuccess();
+    } catch (err) {
+      setCsvError(err.message || t('sports.csvErrImport'));
+    } finally {
+      setCsvImporting(false);
+    }
+  };
+
   const fieldLabelStyle = { display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' };
   const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' };
 
@@ -285,7 +334,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         </div>
       )}
 
-      <div className="sub-nav-tabs" role="group" style={{ maxWidth: '420px', margin: '0 auto', width: '100%' }}>
+      <div className="sub-nav-tabs" role="group" style={{ maxWidth: '580px', margin: '0 auto', width: '100%' }}>
         <button
           type="button"
           aria-pressed={entryMode === 'live'}
@@ -304,10 +353,117 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
           <FileImage size={16} />
           <span>{t('sports.modeManual')}</span>
         </button>
+        <button
+          type="button"
+          aria-pressed={entryMode === 'csv'}
+          className={`sub-nav-tab ${entryMode === 'csv' ? 'active' : ''}`}
+          onClick={() => setEntryMode('csv')}
+        >
+          <FileSpreadsheet size={16} />
+          <span>{t('sports.modeCsv')}</span>
+        </button>
       </div>
 
       {entryMode === 'live' ? (
         active ? <SportsLiveScanner status={status} onAddSuccess={onAddSuccess} showToast={showToast} /> : null
+      ) : entryMode === 'csv' ? (
+        <form className="glass-panel" onSubmit={handleCsvImport} style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.csvTitle')}</h3>
+            <p style={{ margin: '0.25rem 0 0', fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+              {t('sports.csvSubtitle')}
+            </p>
+          </div>
+
+          {csvError && (
+            <div style={{
+              padding: '0.65rem 0.85rem', borderRadius: '8px',
+              background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)',
+              color: 'var(--text-strong)', fontSize: '0.85rem',
+            }}>
+              {csvError}
+            </div>
+          )}
+
+          {csvResult && (
+            <div style={{
+              padding: '0.7rem 0.9rem', borderRadius: '8px',
+              background: 'rgba(34, 197, 94, 0.12)', border: '1px solid rgba(34, 197, 94, 0.35)',
+              color: 'var(--text-strong)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem',
+            }}>
+              <CheckCircle2 size={16} style={{ color: '#22c55e', flexShrink: 0 }} />
+              <span>{t('sports.csvSuccessSummary', { count: csvResult.imported, set: csvResult.set_name, owned: csvResult.owned_added })}</span>
+            </div>
+          )}
+
+          <div style={gridStyle}>
+            <div style={{ gridColumn: 'span 2' }}>
+              <label style={fieldLabelStyle} htmlFor="sports-csv-set">{t('sports.setName')}</label>
+              <input
+                id="sports-csv-set"
+                className="input-control"
+                required
+                placeholder="e.g. 2024 Topps Series 1 Baseball"
+                value={csvSetName}
+                onChange={(e) => setCsvSetName(e.target.value)}
+              />
+            </div>
+            <div>
+              <label style={fieldLabelStyle} htmlFor="sports-csv-sport">{t('sports.sport')}</label>
+              <select
+                id="sports-csv-sport"
+                className="select-control"
+                value={csvSport}
+                onChange={(e) => setCsvSport(e.target.value)}
+              >
+                {SPORTS.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+            <div>
+              <label style={fieldLabelStyle} htmlFor="sports-csv-year">{t('sports.year')}</label>
+              <input
+                id="sports-csv-year"
+                className="input-control"
+                placeholder="2024"
+                value={csvYear}
+                onChange={(e) => setCsvYear(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <label className="btn btn-secondary" style={{ cursor: 'pointer', fontSize: '0.82rem', margin: 0 }}>
+              <Upload size={14} />
+              <span>{csvFileName || t('sports.csvChooseFile')}</span>
+              <input type="file" accept=".csv,.txt" onChange={handleCsvFile} style={{ display: 'none' }} />
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', color: 'var(--text-strong)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={csvImportOwned} onChange={(e) => setCsvImportOwned(e.target.checked)} />
+              <span>{t('sports.csvImportOwned')}</span>
+            </label>
+          </div>
+
+          <div>
+            <label style={fieldLabelStyle} htmlFor="sports-csv-text">{t('sports.csvPasteLabel')}</label>
+            <textarea
+              id="sports-csv-text"
+              className="input-control"
+              rows={7}
+              required
+              placeholder={'Number,Player,Team,Rookie,Owned\n1,Aaron Judge,New York Yankees,No,1\n2,Shohei Ohtani,Los Angeles Dodgers,No,0'}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              style={{ fontFamily: 'monospace', fontSize: '0.8rem', resize: 'vertical' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="submit" className="btn btn-primary" disabled={csvImporting || !csvSetName.trim() || !csvText.trim()}>
+              <FileSpreadsheet size={15} />
+              <span>{csvImporting ? t('sports.csvImporting') : t('sports.csvImportBtn')}</span>
+            </button>
+          </div>
+        </form>
       ) : (
         <>
           <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>

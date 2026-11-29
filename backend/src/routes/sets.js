@@ -70,6 +70,20 @@ router.get('/', async (req, res) => {
         res.set('Access-Control-Expose-Headers', 'X-Catalogue-Pending');
       }
     }
+    // Sports sets are built locally from scanned cards and CSV checklists; sync
+    // any cached sports sets into `sets` so previously scanned cards appear too.
+    if (game === 'sports') {
+      await db.run(
+        `INSERT INTO sets (id, name, series, printed_total, total, release_date, game)
+         SELECT set_id, MAX(set_name), MAX(supertype), COUNT(*), COUNT(*), '', 'sports'
+           FROM card_cache
+          WHERE game = 'sports' AND COALESCE(set_id, '') <> ''
+          GROUP BY set_id
+         ON CONFLICT(id) DO UPDATE SET
+           total = MAX(sets.total, excluded.total),
+           printed_total = MAX(sets.printed_total, excluded.printed_total)`
+      );
+    }
     const where = game ? `WHERE game = ?` : '';
     const params = game ? [game] : [];
     const sets = await db.all(`

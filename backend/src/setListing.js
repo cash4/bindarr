@@ -299,6 +299,32 @@ function makeTcgcsvLister(game) {
   };
 }
 
+// --- Sports / manual sets (local SQLite card_cache) -------------------------------
+
+async function listSports(setId) {
+  const id = String(setId || '').trim().toLowerCase();
+  if (!id) return null;
+  const cards = await db.all(
+    `SELECT id, set_name, number FROM card_cache WHERE game = 'sports' AND LOWER(set_id) = ?`,
+    [id]
+  );
+  if (!cards.length) return null;
+  // Natural sort by collector number so #2 comes before #10, and prefixed inserts
+  // (US1, US2, US10) stay grouped cleanly.
+  cards.sort((a, b) => String(a.number || '').localeCompare(String(b.number || ''), undefined, { numeric: true, sensitivity: 'base' }));
+  const row = await db.get(`SELECT name, release_date, total FROM sets WHERE game = 'sports' AND LOWER(id) = ?`, [id]);
+  return {
+    ids: cards.map(c => c.id),
+    set: {
+      id,
+      name: (row && row.name) || cards[0].set_name || id,
+      release_date: (row && row.release_date) || '',
+      total: Math.max((row && row.total) || 0, cards.length),
+    },
+    source: 'manual',
+  };
+}
+
 // --- Registry ---------------------------------------------------------------------
 
 const LISTERS = {
@@ -306,6 +332,7 @@ const LISTERS = {
   pokemon: listPokemon,
   lorcana: listLorcana,
   riftbound: listRiftbound,
+  sports: listSports,
   ...Object.fromEntries(
     games.GAMES.filter(g => g.provider === 'tcgcsv').map(g => [g.value, makeTcgcsvLister(g.value)])
   ),
@@ -318,6 +345,7 @@ function listingKey(game, setId, lang) {
   if (game === 'mtg') return { setId: mtgCode(setId), lang: 'en' };
   if (game === 'lorcana') return { setId: lorcanaId(setId), lang: 'en' };
   if (game === 'riftbound') return { setId: riftboundId(setId), lang: 'en' };
+  if (game === 'sports') return { setId: String(setId || '').trim().toLowerCase(), lang: 'en' };
   if (games.get(game)?.provider === 'tcgcsv') return { setId: tcgcsvId(game, setId), lang: 'en' };
   return { setId: String(setId || '').trim(), lang: languages.toCode(lang) };
 }
@@ -329,6 +357,7 @@ async function currentSource(game, lang) {
   if (game === 'mtg') return 'scryfall';
   if (game === 'lorcana') return 'lorcast';
   if (game === 'riftbound') return 'riftcodex';
+  if (game === 'sports') return 'manual';
   if (games.get(game)?.provider === 'tcgcsv') return 'tcgcsv';
   if (game === 'pokemon') return pokemonProvider.providerFor(lang);
   return game;
@@ -357,7 +386,9 @@ async function getListing(game, setId, lang, { refresh = false, name = null } = 
     [game, key.lang, key.setId]
   );
   const sameSource = row && row.source === source;
-  if (sameSource) {
+  // Local/manual sets (sports) live in SQLite already and change whenever the
+  // user scans a card or imports a CSV checklist — always read them live.
+  if (sameSource && source !== 'manual') {
     // Written as "not younger than" so an unreadable timestamp re-lists rather
     // than pinning the listing as fresh forever.
     const age = ageMs(row);
