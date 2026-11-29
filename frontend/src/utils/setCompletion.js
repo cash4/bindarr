@@ -18,11 +18,12 @@ export function entriesOf(card, variants = false) {
 // Complete: nothing left to get for this card in this view.
 export const isComplete = (card, variants = false) => entriesOf(card, variants).every(e => e.owned);
 
-// show: 'all' | 'owned' | 'missing'. In the variant view a card with one finish
-// still to get is "missing" — there is something to buy — and only a card with
-// every finish is "owned".
+// show: 'all' | 'owned' | 'missing'. In the variant view a card with at least
+// one owned finish shows under "owned" (with its finish badges showing which
+// printings are owned vs missing), and still shows under "missing" until every
+// finish is owned so nothing left to buy disappears.
 export function filterCards(cards, { show = 'all', variants = false } = {}) {
-  if (show === 'owned') return (cards || []).filter(c => isComplete(c, variants));
+  if (show === 'owned') return (cards || []).filter(c => entriesOf(c, variants).some(e => e.owned));
   if (show === 'missing') return (cards || []).filter(c => !isComplete(c, variants));
   return cards || [];
 }

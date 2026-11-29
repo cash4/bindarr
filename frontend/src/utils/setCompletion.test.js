@@ -26,7 +26,7 @@ test('owned and missing filters follow the view', () => {
   assert.deepEqual(ids(filterCards(cards, { show: 'all' })), ['a', 'b', 'c', 'd']);
   assert.deepEqual(ids(filterCards(cards, { show: 'owned' })), ['a', 'b']);
   assert.deepEqual(ids(filterCards(cards, { show: 'missing' })), ['c', 'd']);
-  assert.deepEqual(ids(filterCards(cards, { show: 'owned', variants: true })), ['a']);
+  assert.deepEqual(ids(filterCards(cards, { show: 'owned', variants: true })), ['a', 'b']);
   assert.deepEqual(ids(filterCards(cards, { show: 'missing', variants: true })), ['b', 'c', 'd']);
   assert.deepEqual(filterCards(undefined), []);
 });
