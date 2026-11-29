@@ -12,12 +12,14 @@ import { CONDITIONS, PRINTINGS, conditionLabel, printingLabel } from '../utils/c
 import { langName, isEnglish, displayName, translatedName, setReference, setCode, getLanguagesForGame, isLanguageSupported } from '../utils/languages';
 import { defaultGame, gameOptions, showGamePicker, gameLabel } from '../utils/games';
 import CardImage from './CardImage';
+import CardZoomControl from './CardZoomControl';
 import AddToListSelect from './AddToListSelect';
 import WishlistHeart, { AddSelectedToWishlist } from './WishlistHeart';
 import { useT } from '../utils/i18n';
 import { onActivateKey, useEscape } from '../utils/a11y';
 import RiotNotice from './RiotNotice';
 import { apiErrorText } from '../utils/apiError';
+import { parseRapidNumbers, isExactCollectorNumber } from '../utils/rapidNumbers';
 import { LatestRequest, isAbortError } from '../utils/request';
 import SelectionBar, { BarDivider } from './SelectionBar';
 import PreconMatches from './PreconMatches';
@@ -86,6 +88,7 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
   const [rapidMode, setRapidMode] = useState(false);
   const [rapidNumber, setRapidNumber] = useState('');
   const [rapidBusy, setRapidBusy] = useState(false);
+  const [rapidProgress, setRapidProgress] = useState(null);
   const [rapidLog, setRapidLog] = useState([]);
   const rapidInputRef = useRef(null);
 
@@ -393,54 +396,113 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
     return data;
   };
 
-  // Enter in the rapid field: look the number up in the pinned set and add it.
-  // One unambiguous match adds immediately; anything else falls back to the
-  // normal result grid rather than guessing which printing was meant.
+  // Enter in the rapid field: look up one number, a comma-separated list, or
+  // ranges (e.g. "1-22, 45") in the pinned set and add them. Single unambiguous
+  // matches add immediately; a single ambiguous number falls back to the result
+  // grid rather than guessing which printing was meant.
   const handleRapidAdd = async () => {
-    const number = rapidNumber.trim();
-    if (!number || rapidBusy) return;
+    const raw = rapidNumber.trim();
+    if (!raw || rapidBusy) return;
     if (!setCodeQuery.trim()) { showToast(t('search.errNoSetCode')); return; }
-    setRapidBusy(true);
-    try {
+
+    const { numbers, error } = parseRapidNumbers(raw);
+    if (error) {
+      if (error.code === 'reversedRange') showToast(t('search.errRapidRange', { range: error.range }));
+      else if (error.code === 'tooMany') showToast(t('search.errRapidTooMany', { max: error.max }));
+      return;
+    }
+    if (numbers.length === 0) return;
+
+    const lookupNumber = async (num) => {
       const params = new URLSearchParams({
-        number, set: setCodeQuery, scope: 'internet', game, lang: searchLang, page: '1', limit: '10'
+        number: num, set: setCodeQuery, scope: 'internet', game, lang: searchLang, page: '1', limit: '10'
       });
       const res = await fetch(`/api/search?${params.toString()}`);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        showToast(apiErrorText(t, err, 'search.errLookup'));
-        return;
+        throw new Error(apiErrorText(t, err, 'search.errLookup'));
       }
       const matches = await res.json();
-      const exact = matches.filter(c => String(c.number) === number || parseInt(c.number, 10) === parseInt(number, 10));
+      const exact = matches.filter(c => isExactCollectorNumber(c.number, num));
       const hit = exact.length === 1 ? exact[0] : (matches.length === 1 ? matches[0] : null);
+      return { matches, hit };
+    };
 
-      if (!hit) {
-        if (matches.length === 0) {
-          showToast(t('search.errNoSuchNumber', { number, set: setCodeQuery.toUpperCase() }));
-        } else {
-          // Ambiguous: show them and let the user pick, keeping the number typed.
-          setCards(matches);
-          setSearching(true);
-          showToast(t('search.pickPrinting', { count: matches.length, number }));
+    const qty = parseInt(quantity, 10) || 1;
+    setRapidBusy(true);
+    try {
+      if (numbers.length === 1) {
+        const number = numbers[0];
+        const { matches, hit } = await lookupNumber(number);
+        if (!hit) {
+          if (matches.length === 0) {
+            showToast(t('search.errNoSuchNumber', { number, set: setCodeQuery.toUpperCase() }));
+          } else {
+            // Ambiguous: show them and let the user pick, keeping the number typed.
+            setCards(matches);
+            setSearching(true);
+            showToast(t('search.pickPrinting', { count: matches.length, number }));
+          }
+          return;
         }
+
+        const result = await addCardNow(hit);
+        const entryIds = result.ids && result.ids.length ? result.ids : [result.id];
+        setRapidLog(prev => [{ entryIds, card: hit, qty }, ...prev].slice(0, 50));
+        setRapidNumber('');
+        // Keep the owned badge honest if the card is also on screen.
+        setCards(prev => prev.map(c => (c.id === hit.id
+          ? { ...c, owned_qty: (c.owned_qty || 0) + qty }
+          : c)));
+        onAddSuccess();
         return;
       }
 
-      const result = await addCardNow(hit);
-      const entryIds = result.ids && result.ids.length ? result.ids : [result.id];
-      setRapidLog(prev => [{ entryIds, card: hit, qty: parseInt(quantity, 10) || 1 }, ...prev].slice(0, 25));
-      setRapidNumber('');
-      // Keep the owned badge honest if the card is also on screen.
-      setCards(prev => prev.map(c => (c.id === hit.id
-        ? { ...c, owned_qty: (c.owned_qty || 0) + (parseInt(quantity, 10) || 1) }
-        : c)));
-      onAddSuccess();
+      const addedEntries = [];
+      const ownedDeltas = new Map();
+      const skipped = [];
+      for (let i = 0; i < numbers.length; i += 1) {
+        const num = numbers[i];
+        setRapidProgress({ done: i + 1, total: numbers.length });
+        try {
+          const { hit } = await lookupNumber(num);
+          if (!hit) {
+            skipped.push(num);
+            continue;
+          }
+          const result = await addCardNow(hit);
+          const entryIds = result.ids && result.ids.length ? result.ids : [result.id];
+          addedEntries.push({ entryIds, card: hit, qty });
+          ownedDeltas.set(hit.id, (ownedDeltas.get(hit.id) || 0) + qty);
+        } catch {
+          skipped.push(num);
+        }
+      }
+
+      if (addedEntries.length > 0) {
+        setRapidLog(prev => [...addedEntries.reverse(), ...prev].slice(0, Math.max(50, addedEntries.length)));
+        setCards(prev => prev.map(c => (ownedDeltas.has(c.id)
+          ? { ...c, owned_qty: (c.owned_qty || 0) + ownedDeltas.get(c.id) }
+          : c)));
+        onAddSuccess();
+      }
+
+      if (skipped.length === 0) {
+        setRapidNumber('');
+        showToast(t('search.addedCards', { count: addedEntries.length }));
+      } else if (addedEntries.length > 0) {
+        setRapidNumber(skipped.join(', '));
+        const preview = skipped.slice(0, 6).join(', ') + (skipped.length > 6 ? '…' : '');
+        showToast(t('search.rapidPartial', { count: addedEntries.length, skipped: preview }));
+      } else {
+        showToast(t('search.rapidNoneFound', { set: setCodeQuery.toUpperCase() }));
+      }
     } catch (err) {
       console.error(err);
       showToast(err.message || t('search.errAddCardGeneric'));
     } finally {
       setRapidBusy(false);
+      setRapidProgress(null);
       // Focus never leaves the field, so the next number can just be typed.
       rapidInputRef.current?.focus();
     }
@@ -729,7 +791,6 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
             <input
               ref={rapidInputRef}
               type="text"
-              inputMode="numeric"
               className="input-control"
               placeholder={t('search.rapidNumberPlaceholder')}
               value={rapidNumber}
@@ -757,7 +818,11 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
               title={t('search.copiesPerEnter')}
               style={{ width: '80px', fontSize: '0.75rem' }}
             />
-            {rapidBusy && <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{t('search.adding')}</span>}
+            {rapidBusy && (
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                {rapidProgress ? t('search.addingProgress', rapidProgress) : t('search.adding')}
+              </span>
+            )}
           </div>
 
           {rapidLog.length > 0 && (
@@ -870,16 +935,19 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
               {total != null && cards.length < total ? ` ${t('search.loadedSuffix', { loaded: cards.length })}` : ''}
             </span>
             {/* Same control, label and icon as the collection's select toggle. */}
-            <button
-              type="button"
-              className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-              style={{ fontSize: '0.8rem', padding: '0.4rem 0.9rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-              title={t('collection.selectHint')}
-            >
-              <MousePointerClick size={14} />
-              {t(selectMode ? 'bulk.done' : 'collection.select')}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <CardZoomControl />
+              <button
+                type="button"
+                className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                style={{ fontSize: '0.8rem', padding: '0.4rem 0.9rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                title={t('collection.selectHint')}
+              >
+                <MousePointerClick size={14} />
+                {t(selectMode ? 'bulk.done' : 'collection.select')}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -988,8 +1056,11 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
                     </div>
                   ) : null}
                   <div className="tcg-card-meta">
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '70%' }}>{card.set_name}</span>
-                    <span className="tcg-card-price"><Price value={card.price_trend} currency={card.price_currency} /></span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', minWidth: 0, flex: 1 }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{card.set_name}</span>
+                      {card.number && <span style={{ flexShrink: 0 }}>• #{card.number}</span>}
+                    </span>
+                    <span className="tcg-card-price" style={{ flexShrink: 0 }}><Price value={card.price_trend} currency={card.price_currency} /></span>
                   </div>
                 </div>
               </div>

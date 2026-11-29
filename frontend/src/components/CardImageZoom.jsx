@@ -46,6 +46,7 @@ export default function CardImageZoom({ card, onClose }) {
       </button>
       <CardImage
         card={card}
+        highRes
         style={{
           maxHeight: '88vh',
           maxWidth: '88vw',

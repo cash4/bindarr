@@ -6,6 +6,7 @@ import { useBackGuard } from '../utils/useBackGuard';
 import { onActivateKey, useEscape } from '../utils/a11y';
 import { useMultiSelect } from '../utils/useMultiSelect';
 import { langName } from '../utils/languages';
+import { getPrintings, printingLabel } from '../utils/cardOptions';
 import { nextCamera } from '../utils/cameraPick';
 import { isDeviceMode } from '../apiBase';
 import { useT } from '../utils/i18n';
@@ -78,7 +79,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
       setDebugScoped(null);
     },
   });
-  const { profile, scanGame, scanLang, scanSetParam, autoAdd, showScanSettings, showDebug } = settings;
+  const { profile, scanGame, scanLang, scanPrinting, setScanPrinting, scanSetParam, autoAdd, showScanSettings, showDebug } = settings;
   const guide = useGuideGesture();
 
   const currentScanId = useRef(0);
@@ -194,7 +195,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
   // What happens to a card once it is named: auto-add, the add drawer, the
   // duplicate prompt.
   const flow = useAddFlow({
-    t, showToast, onAddSuccess, signal, scanGame, scanLang,
+    t, showToast, onAddSuccess, signal, scanGame, scanLang, scanPrinting,
     setRecentScans, setScanMatches, setShowAllMatches,
     lastScanImgRef, lastScanCroppedRef, lastAddedIdRef, resolvedDupIdRef,
     rearm,
@@ -319,14 +320,16 @@ function CameraScanner({ onAddSuccess, showToast }) {
           setScanStatus(t('scan.sameCardInView'));
           return;
         }
-        if (id === lastAddedIdRef.current) {
+        if (id === lastAddedIdRef.current && !(settings.autoAddDuplicates && rearmedBySlide.current)) {
           // Repeat of the card just auto-added: could be a real second copy or
-          // just the same card lingering. Make the user decide.
+          // just the same card lingering. Make the user decide unless a real
+          // slide-in swap was detected and auto-add duplicates is enabled.
           flow.setDupConfirmCard(matches[0]);
           flow.setDupQty(1);
           setScanMatches([]);
           return;
         }
+        rearmedBySlide.current = false;
         // A different card is now in frame — clear the skip guard so the old
         // resolved-duplicate card is scannable again later.
         resolvedDupIdRef.current = null;
@@ -533,6 +536,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
   const {
     detectQuadStore, autoStateStore, detectStatsStore, detectorDown,
     autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
+    rearmedBySlide,
     lastCaptureAt, bestFrame, autoScanRef, minFillRef, minSteadyRef, showSettingsRef,
     frameWorthCapturing, refreshAutoState,
   } = useScanPipeline({
@@ -898,6 +902,41 @@ function CameraScanner({ onAddSuccess, showToast }) {
               {!settings.scanSetCodes.length && <span style={{ position: 'absolute', top: 4, right: 4, width: 7, height: 7, borderRadius: '50%', background: 'var(--accent-yellow)' }} />}
             </button>
           </div>
+
+          {/* Quick finish picker for bulk scanning sorted stacks (e.g. Reverse
+              Holofoil for Pokémon, Foil for MTG). Mirrors the Finish dropdown
+              in Scan Settings and remembers the pick per game. */}
+          <div
+            role="group"
+            aria-label={t('scan.finish')}
+            title={t('scan.finishHint')}
+            style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', order: 1 }}
+          >
+            <span style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.03em', marginRight: '0.15rem' }}>
+              {t('scan.finish')}
+            </span>
+            <button
+              type="button"
+              className={`btn ${scanPrinting === '' ? 'btn-primary' : 'btn-secondary'}`}
+              aria-pressed={scanPrinting === ''}
+              onClick={() => setScanPrinting('')}
+              style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem', minHeight: 'unset' }}
+            >
+              {t('scan.auto')}
+            </button>
+            {getPrintings(scanGame).map(p => (
+              <button
+                key={p.value}
+                type="button"
+                className={`btn ${scanPrinting === p.value ? 'btn-primary' : 'btn-secondary'}`}
+                aria-pressed={scanPrinting === p.value}
+                onClick={() => setScanPrinting(p.value)}
+                style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem', minHeight: 'unset' }}
+              >
+                {printingLabel(t, p.value, scanGame)}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -943,7 +982,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
           pause auto-add and adjust condition/printing before it's saved. */}
       {autoAddTargetCard && (autoAddCountdown !== null || autoAddEditing) && (
         <AutoAddModal
-          cancelAutoAdd={stable.cancelAutoAdd} autoAddTargetCard={autoAddTargetCard} addLanguage={addLanguage} autoAddEditing={autoAddEditing}
+          cancelAutoAdd={stable.cancelAutoAdd} autoAddTargetCard={autoAddTargetCard} addLanguage={addLanguage} scanPrinting={scanPrinting} autoAddEditing={autoAddEditing}
           setAutoAddCond={flow.setAutoAddCond} setAutoAddPrint={flow.setAutoAddPrint} setAutoAddEditing={flow.setAutoAddEditing} autoAddCountdown={autoAddCountdown}
           autoAddCond={flow.autoAddCond} autoAddPrint={flow.autoAddPrint} setAutoAddTargetCard={flow.setAutoAddTargetCard} setAutoAddCountdown={flow.setAutoAddCountdown}
           autoAddCard={stable.autoAddCard} setAutoAddAlternatives={flow.setAutoAddAlternatives} autoAddAlternatives={flow.autoAddAlternatives} openQuickAdd={stable.openQuickAdd}

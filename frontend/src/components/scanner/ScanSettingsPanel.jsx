@@ -1,6 +1,7 @@
 import { useT } from '../../utils/i18n';
 import { langName, getLanguagesForGame } from '../../utils/languages';
 import { gameOptions, showGamePicker } from '../../utils/games';
+import { getPrintings, printingLabel } from '../../utils/cardOptions';
 import { AutoTuningPanel } from './LiveOverlays';
 import SetFilter from './SetFilter';
 import { SCAN_PROFILES } from './scanConstants';
@@ -15,7 +16,8 @@ import { SCAN_PROFILES } from './scanConstants';
 export default function ScanSettingsPanel({ settings, camera, onScanLanguage, autoScan, detectStatsStore }) {
   const { t } = useT();
   const {
-    autoAdd, setAutoAdd, scanGame, setScanGame, scanLang, scanBuiltLangs,
+    autoAdd, setAutoAdd, autoAddDuplicates, setAutoAddDuplicates, scanGame, setScanGame, scanLang, scanBuiltLangs,
+    scanPrinting, setScanPrinting,
     showDetectOutline, setShowDetectOutline, showDebug, setShowDebug,
     minFill, setMinFill, minSteady, setMinSteady, scanDetail, setScanDetail, profile,
   } = settings;
@@ -40,6 +42,21 @@ export default function ScanSettingsPanel({ settings, camera, onScanLanguage, au
           style={{ accentColor: 'var(--type-grass)', flexShrink: 0 }}
         />
       </label>
+
+      {autoAdd && (
+        <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}>
+          <span style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)' }}>{t('scan.autoAddDuplicates')}</span>
+            <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>{t('scan.autoAddDuplicatesHint')}</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={autoAddDuplicates}
+            onChange={(e) => setAutoAddDuplicates(e.target.checked)}
+            style={{ accentColor: 'var(--type-grass)', flexShrink: 0 }}
+          />
+        </label>
+      )}
 
 
       {/* Card type and language: what is being fed in. Card art is
@@ -99,6 +116,25 @@ export default function ScanSettingsPanel({ settings, camera, onScanLanguage, au
             { lang: langName(scanLang) })}
         </p>
       )}
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+        <label htmlFor="scan-finish" style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+          {t('scan.finish')}
+        </label>
+        <select
+          id="scan-finish"
+          className="select-control"
+          value={scanPrinting}
+          onChange={(e) => setScanPrinting(e.target.value)}
+          style={{ fontSize: '0.8rem' }}
+        >
+          <option value="">{t('scan.auto')}</option>
+          {getPrintings(scanGame).map(p => (
+            <option key={p.value} value={p.value}>{printingLabel(t, p.value, scanGame)}</option>
+          ))}
+        </select>
+        <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>{t('scan.finishHint')}</span>
+      </div>
 
       <SetFilter settings={settings} />
       {/* Live outline of what the detector currently sees. On by default:

@@ -4,6 +4,7 @@ import { getCardDisplayName } from '../../utils/langHelper';
 import LangFallbackNote from './LangFallbackNote';
 import { onActivateKey } from '../../utils/a11y';
 import { CONDITIONS, conditionLabel, getPrintings, printingLabel } from '../../utils/cardOptions';
+import { resolveScanPrinting } from './scanDecision';
 import { useT } from '../../utils/i18n';
 
 // The auto-add confirm: the matched card, a countdown to filing it, and the
@@ -11,7 +12,7 @@ import { useT } from '../../utils/i18n';
 // CameraScanner unchanged and memoized, so it does not re-render with the
 // scanner unless one of its own props changed.
 function AutoAddModal({
-  cancelAutoAdd, autoAddTargetCard, addLanguage, autoAddEditing, setAutoAddCond,
+  cancelAutoAdd, autoAddTargetCard, addLanguage, scanPrinting, autoAddEditing, setAutoAddCond,
   setAutoAddPrint, setAutoAddEditing, autoAddCountdown, autoAddCond, autoAddPrint,
   setAutoAddTargetCard, setAutoAddCountdown, autoAddCard, setAutoAddAlternatives, autoAddAlternatives,
   openQuickAdd, setScanMatches, setShowAllMatches,
@@ -42,7 +43,7 @@ function AutoAddModal({
             if (autoAddEditing) return;
             // Pause and open the editor with sensible defaults.
             setAutoAddCond('Near Mint');
-            setAutoAddPrint((autoAddTargetCard.rarity || '').toLowerCase().includes('holo') ? 'Holofoil' : 'Normal');
+            setAutoAddPrint(resolveScanPrinting(autoAddTargetCard, scanPrinting));
             setAutoAddEditing(true);
           }}
           style={{ position: 'relative', width: '115px', aspectRatio: 0.718, margin: '0.5rem 0', cursor: autoAddEditing ? 'default' : 'pointer' }}

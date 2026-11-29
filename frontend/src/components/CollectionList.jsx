@@ -27,6 +27,7 @@ import VirtualGrid from './VirtualGrid';
 import SelectionBar, { BarDivider } from './SelectionBar';
 import BulkDateAdded from './BulkDateAdded';
 import ViewToggle from './ViewToggle';
+import CardZoomControl from './CardZoomControl';
 import CardInspectorModal from './CardInspectorModal';
 import TrashModal from './TrashModal';
 import AddToDeckSelect from './AddToDeckSelect';
@@ -681,6 +682,8 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
             <MousePointerClick size={14} />
             {t(selectMode ? 'bulk.done' : 'collection.select')}
           </button>
+
+          {viewMode === 'gallery' && <CardZoomControl />}
 
           <ViewToggle value={viewMode} onChange={setViewMode} options={[
             { value: 'gallery', label: t('collection.galleryView'), icon: LayoutGrid },

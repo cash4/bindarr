@@ -536,11 +536,14 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
                 image icon here alone. */}
             <CardImage
               card={faceCard}
+              highRes
               style={{
                 width: '100%',
-                // A battlefield is shown the way it is printed: sideways.
-                aspectRatio: isLandscape(faceCard) ? 1 / 0.718 : 0.718,
-                objectFit: 'cover',
+                // Render at the image's natural orientation (portrait or landscape)
+                // without cropping horizontal cards like SWU Leaders/Bases.
+                height: 'auto',
+                display: 'block',
+                objectFit: 'contain',
                 borderRadius: 'var(--radius-md)',
                 boxShadow: '0 12px 36px rgba(0,0,0,0.6), 0 0 20px rgba(255,255,255,0.05)',
                 transition: 'transform 0.2s ease'

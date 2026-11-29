@@ -2,6 +2,7 @@ import { memo, useState, useEffect, useCallback, useRef } from 'react';
 import { Search, RefreshCw, ShoppingCart } from 'lucide-react';
 import CardImage from './CardImage';
 import CardImageZoom from './CardImageZoom';
+import CardZoomControl from './CardZoomControl';
 import AddToListSelect from './AddToListSelect';
 import WishlistHeart, { AddSelectedToWishlist } from './WishlistHeart';
 import UnpublishedSetsNotice from './UnpublishedSetsNotice';
@@ -257,7 +258,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
       )}
 
       {/* Set picker */}
-      <div className="glass-panel" style={{ marginBottom: '1.25rem', padding: '1rem 1.25rem', display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'flex-end' }}>
+      <div className="glass-panel" style={{ position: 'relative', zIndex: pickerOpen ? 30 : 1, marginBottom: '1.25rem', padding: '1rem 1.25rem', display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'flex-end' }}>
         <div className="form-group" style={{ marginBottom: 0, flex: '1 1 260px', position: 'relative' }}>
           <label htmlFor="set-completion-search">{t('sets.pickLabel')}</label>
           <div style={{ position: 'relative' }}>
@@ -421,16 +422,19 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
                   {t('sets.variants')}
                 </label>
               )}
-              <button type="button" className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
-                style={{ marginLeft: 'auto', fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
-                {t(selectMode ? 'bulk.done' : 'collection.select')}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={buyMissing} disabled={summary.missing === 0}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
-                <ShoppingCart size={14} />
-                {t('sets.buyMissing')}
-              </button>
+              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <CardZoomControl />
+                <button type="button" className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
+                  style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
+                  {t(selectMode ? 'bulk.done' : 'collection.select')}
+                </button>
+                <button type="button" className="btn btn-primary" onClick={buyMissing} disabled={summary.missing === 0}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
+                  <ShoppingCart size={14} />
+                  {t('sets.buyMissing')}
+                </button>
+              </div>
             </div>
           </div>
 

@@ -1545,13 +1545,13 @@ button, input, select, textarea {
 /* Card Grid Styles */
 .card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(130px * var(--card-zoom, 1))), 1fr));
   gap: 0.75rem;
 }
 
 @media (min-width: 769px) {
   .card-grid {
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(180px * var(--card-zoom, 1))), 1fr));
     gap: 1.25rem;
   }
 }
@@ -1747,6 +1747,8 @@ button, input, select, textarea {
 .tcg-card {
   perspective: 1000px;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
 }
 
 .tcg-card-inner {
@@ -1759,6 +1761,27 @@ button, input, select, textarea {
   background: var(--bg-secondary);
   border: 1px solid var(--border-glass);
   box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+}
+
+/* Horizontal cards (SWU Leaders/Bases, Riftbound Battlefields, MTG Battles)
+   render right-side-up in landscape aspect ratio in card grids, centered
+   vertically so labels align along the bottom with portrait cards. */
+.tcg-card-inner:has(> img[data-orientation="landscape"]),
+.tcg-card-inner:has(> img[data-orientation="landscape-rotated"]) {
+  aspect-ratio: 1 / 0.718;
+  margin: auto 0;
+  overflow: hidden;
+}
+
+/* Portrait-file cards printed sideways (MTG Battles, Rooms, Planes) rotate
+   90° clockwise to fill the horizontal grid slot right-side-up. */
+.tcg-card-inner > img[data-orientation="landscape-rotated"] {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(100% * 0.718);
+  height: calc(100% / 0.718);
+  transform: translate(-50%, -50%) rotate(90deg);
 }
 
 .tcg-card:hover .tcg-card-inner {
@@ -2704,12 +2727,9 @@ button, input, select, textarea {
   border-radius: 4px;
 }
 
-/* A landscape card (a Riftbound battlefield) in a portrait slot lies on its side,
-   the way it sits in a real binder pocket, instead of being cropped to its middle
-   third. The box is sized landscape — the slot's height by its width — then turned
-   a quarter, so it fills the slot exactly. Needs a positioned 0.718 parent, which
-   these three are. */
-.tcg-card-inner > img[data-orientation="landscape"],
+/* A landscape card in a physical portrait slot (binder pocket or box coverflow)
+   lies on its side, the way it sits in a real binder pocket, instead of being
+   cropped to its middle third. Card grids show them right-side-up instead. */
 .binder-pocket > img[data-orientation="landscape"],
 .box-coverflow-card > img[data-orientation="landscape"] {
   position: absolute;

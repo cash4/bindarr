@@ -1,7 +1,9 @@
 import assert from 'node:assert';
 import {
-  shouldCapture, shouldRearm, nextChangedFrames, autoStatusKey, worstCornerDrift,
-  REARM_EMPTY_FRAMES, REARM_EMPTY_MS, REARM_DRIFT, MIN_RECAPTURE_MS, REARM_CHANGED_FRAMES,
+  shouldCapture, shouldRearm, nextChangedFrames, isSlideMotion, nextSlideSettled,
+  autoStatusKey, worstCornerDrift,
+  REARM_EMPTY_FRAMES, REARM_EMPTY_MS, REARM_DRIFT, MIN_RECAPTURE_MS,
+  REARM_CHANGED_FRAMES, REARM_SLIDE_SETTLED,
 } from './autoCapture.js';
 
 const GATE = { minSteady: 3, minFill: 0.55 };
@@ -99,6 +101,24 @@ assert.strictEqual(
 assert.strictEqual(
   nextChangedFrames(2, { sig: sigB, prevSig: sigB, capturedSig: null }), 0,
   'nothing captured to compare against');
+
+// --- slide-in swap detection (consecutive identical copies in a stand) -------
+assert.strictEqual(isSlideMotion({ detected: false, sig: null, prevSig: sigA, drift: NaN }), true, 'obscured card counts as slide motion');
+assert.strictEqual(isSlideMotion({ detected: true, sig: sigB, prevSig: sigA, drift: 0.005 }), true, 'large frame-to-frame signature jump counts as slide motion');
+assert.strictEqual(isSlideMotion({ detected: true, sig: sigA, prevSig: sigA, drift: 0.005 }), false, 'stationary card is not slide motion');
+assert.strictEqual(isSlideMotion({ detected: true, sig: sigA, prevSig: sigA, drift: 0.1 }), true, 'sharp corner jump counts as slide motion');
+let settled = 0;
+settled = nextSlideSettled(settled, { sawSlide: true, sig: sigA, prevSig: sigA, drift: 0.004 });
+assert.strictEqual(settled, 1, 'first settled frame after slide');
+assert.strictEqual(shouldRearm({ armed: false, emptyFrames: 0, quad: held, capturedQuad: held, slideSettled: settled }), false, 'waits until settled');
+settled = nextSlideSettled(settled, { sawSlide: true, sig: sigA, prevSig: sigA, drift: 0.004 });
+assert.strictEqual(settled, REARM_SLIDE_SETTLED);
+assert.strictEqual(
+  shouldRearm({ armed: false, emptyFrames: 0, quad: held, capturedQuad: held, slideSettled: settled }), true,
+  'identical second copy slid on top re-arms once settled');
+assert.strictEqual(
+  nextSlideSettled(1, { sawSlide: false, sig: sigA, prevSig: sigA, drift: 0.004 }), 0,
+  'without slide motion, stationary identical card never increments');
 
 // --- status never disagrees with the trigger --------------------------------
 assert.strictEqual(autoStatusKey({ ...base }), 'ready');

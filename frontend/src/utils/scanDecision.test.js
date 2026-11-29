@@ -2,7 +2,7 @@
 // src/utils.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanDecision, sameCard, sameNumber, rankByScore } from '../components/scanner/scanDecision.js';
+import { scanDecision, sameCard, sameNumber, rankByScore, sanitizeScanPrinting, resolveScanPrinting } from '../components/scanner/scanDecision.js';
 import { SCAN_MATCH_MIN_SCORE, SCAN_MATCH_MIN_INLIERS } from '../components/scanner/scanConstants.js';
 
 const cand = (name, set, number, score, inliers) => ({ name, set, number, score, inliers });
@@ -78,4 +78,24 @@ test('search results rank by score, then by having art', () => {
     { id: 'a', score: 0.2 }, { id: 'b' }, { id: 'c', score: 0.9 }, { id: 'd', image_url: 'x' },
   ]);
   assert.deepEqual(ranked.map(r => r.id), ['c', 'a', 'd', 'b']);
+});
+
+test('sanitizeScanPrinting keeps only finishes valid for the active game', () => {
+  const pokemon = [{ value: 'Normal' }, { value: 'Holofoil' }, { value: 'Reverse Holofoil' }];
+  const mtg = [{ value: 'Normal' }, { value: 'Holofoil' }];
+  assert.equal(sanitizeScanPrinting('Reverse Holofoil', pokemon), 'Reverse Holofoil');
+  assert.equal(sanitizeScanPrinting('Reverse Holofoil', mtg), '');
+  assert.equal(sanitizeScanPrinting('Holofoil', mtg), 'Holofoil');
+  assert.equal(sanitizeScanPrinting('', pokemon), '');
+  assert.equal(sanitizeScanPrinting(null, pokemon), '');
+});
+
+test('resolveScanPrinting applies a locked finish, or falls back to rarity when Auto', () => {
+  assert.equal(resolveScanPrinting({ rarity: 'Common' }, 'Reverse Holofoil'), 'Reverse Holofoil');
+  assert.equal(resolveScanPrinting({ rarity: 'Rare Holo' }, 'Normal'), 'Normal');
+  assert.equal(resolveScanPrinting({ rarity: 'Ultra Rare' }, 'Normal', { quickAdd: true }), 'Normal');
+  assert.equal(resolveScanPrinting({ rarity: 'Rare Holo' }, ''), 'Holofoil');
+  assert.equal(resolveScanPrinting({ rarity: 'Common' }, ''), 'Normal');
+  assert.equal(resolveScanPrinting({ rarity: 'Ultra Rare' }, ''), 'Normal');
+  assert.equal(resolveScanPrinting({ rarity: 'Ultra Rare' }, '', { quickAdd: true }), 'Holofoil');
 });

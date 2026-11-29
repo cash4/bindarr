@@ -29,27 +29,30 @@ export const REARM_EMPTY_FRAMES = 3;
 // repeat-card prompt catches that.
 export const REARM_EMPTY_MS = 200;
 // How far the quad must move from the captured one to count as a different card.
-// Well above the ~0.012 jitter of a card lying still.
-export const REARM_DRIFT = 0.09;
+// Well above the ~0.012 jitter of a card lying still (or a slight bump in a stand).
+export const REARM_DRIFT = 0.12;
 // Floor between two captures, against a double fire while the first request is
 // still being assembled. NOT a cadence: nothing fires just because it elapses.
 export const MIN_RECAPTURE_MS = 600;
 // Appearance change (cardSignature distance, 1 - correlation) that counts as a
-// different card. Measured on real card images (16 Pokémon from one set, 16 MTG
-// from one set) laid into detect frames: the same card under corner jitter,
-// exposure drift, sensor noise and a focus hunt stayed at or under 0.056;
-// different cards of one set came no closer than 0.070 (MTG, whose frames are the
-// most alike), most pairs 0.3 and up. A shared layout pulls different cards much
-// closer than unrelated pictures, so this sits low in that gap: a false re-arm
-// only re-scans the card and the repeat-card prompt catches it, a missed one
-// leaves auto-scan stuck.
-export const REARM_SIG_DIST = 0.06;
+// different card. Kept high enough above foil shimmer and auto-exposure drift
+// (~0.06) so a stationary card sitting in a scanning stand does not falsely
+// re-arm while waiting for the next card.
+export const REARM_SIG_DIST = 0.09;
 // Frame-to-frame appearance change still small enough to call the scene settled.
 // A hand sweeping across the card moves it far more than this.
 export const REARM_SIG_STABLE = 0.08;
 // Consecutive settled, changed frames before re-arming. A transient (a hand, a
 // shadow, glare as the sleeve tilts) returns to the old picture and resets it.
 export const REARM_CHANGED_FRAMES = 3;
+// Physical slide-in detection (e.g. sliding a new card on top of the stack in a
+// scanning stand, including consecutive identical copies): a single frame where
+// the card is obscured, the frame-to-frame appearance spikes, or the quad jumps
+// marks a swap in progress; once the new card settles for REARM_SLIDE_SETTLED
+// frames, the scanner re-arms.
+export const REARM_SLIDE_MOTION = 0.14;
+export const REARM_SLIDE_DRIFT = 0.08;
+export const REARM_SLIDE_SETTLED = 2;
 
 // WORST corner movement between two quads, in normalised units — deliberately not
 // the mean that cardDetector.meanCornerDrift returns. One corner slipping off the
@@ -76,6 +79,22 @@ export function nextChangedFrames(count, { sig, prevSig, capturedSig }) {
   return count + 1;
 }
 
+// Did a card physically slide across the frame on this tick?
+export function isSlideMotion({ detected, sig, prevSig, drift }) {
+  if (!detected) return true;
+  if (Number.isFinite(drift) && drift >= REARM_SLIDE_DRIFT) return true;
+  if (sig && prevSig && signatureDistance(prevSig, sig) >= REARM_SLIDE_MOTION) return true;
+  return false;
+}
+
+// Count consecutive settled frames AFTER a physical slide-in was observed.
+export function nextSlideSettled(count, { sawSlide, sig, prevSig, drift, steadyDrift = 0.012 }) {
+  if (!sawSlide || !sig || !prevSig) return 0;
+  if (signatureDistance(prevSig, sig) > REARM_SIG_STABLE) return 0;
+  if (Number.isFinite(drift) && drift >= steadyDrift) return 0;
+  return count + 1;
+}
+
 // Should a disarmed scanner become ready again?
 //
 // `emptyFrames` counts consecutive no-card readings and `emptyMs` how long it has
@@ -85,13 +104,15 @@ export function nextChangedFrames(count, { sig, prevSig, capturedSig }) {
 // drift compared frame-to-frame never accumulates while a user holds a card
 // still, so a slow hand would re-arm on the same card.
 //
-// `changedFrames` (nextChangedFrames) covers what geometry cannot: the next card
-// laid exactly where the last one was, with no empty reading in between.
-export function shouldRearm({ armed, emptyFrames, emptyMs = 0, quad, capturedQuad, changedFrames = 0 }) {
+// `changedFrames` (nextChangedFrames) covers a different card laid where the
+// last one was; `slideSettled` covers a physical slide-in (including an
+// identical second copy slid on top in a scanning stand).
+export function shouldRearm({ armed, emptyFrames, emptyMs = 0, quad, capturedQuad, changedFrames = 0, slideSettled = 0 }) {
   if (armed) return true;
   if (emptyFrames >= REARM_EMPTY_FRAMES) return true;
   if (emptyFrames > 0 && emptyMs >= REARM_EMPTY_MS) return true;
   if (changedFrames >= REARM_CHANGED_FRAMES) return true;
+  if (slideSettled >= REARM_SLIDE_SETTLED) return true;
   if (!quad) return false;
   if (!capturedQuad) return true;
   return worstCornerDrift(capturedQuad, quad) > REARM_DRIFT;

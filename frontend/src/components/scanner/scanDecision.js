@@ -64,3 +64,23 @@ export function rankByScore(results) {
     return (b.image_url ? 1 : 0) - (a.image_url ? 1 : 0);
   });
 }
+
+// Keep a remembered scan finish only if it is valid for the active game;
+// anything else falls back to '' (Auto — guess from card rarity).
+export function sanitizeScanPrinting(value, printings = []) {
+  if (!value) return '';
+  return printings.some(p => p.value === value) ? value : '';
+}
+
+// Which printing/finish a scanned card is recorded with. A locked bulk-scan
+// finish always wins; '' (Auto) keeps the existing rarity-based guess.
+export function resolveScanPrinting(card, scanPrinting, { quickAdd = false } = {}) {
+  if (scanPrinting) return scanPrinting;
+  const rarity = (card?.rarity || '').toLowerCase();
+  if (quickAdd) {
+    return (rarity.includes('holo') || rarity.includes('secret') || rarity.includes('ultra') || rarity.includes('shining'))
+      ? 'Holofoil'
+      : 'Normal';
+  }
+  return rarity.includes('holo') ? 'Holofoil' : 'Normal';
+}

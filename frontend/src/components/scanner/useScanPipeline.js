@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { requestDetect, stopDetect, smoothQuad, meanCornerDrift, DETECT_W } from '../../utils/cardDetector';
-import { shouldCapture, shouldRearm, nextChangedFrames, autoStatusKey } from '../../utils/autoCapture';
+import { shouldCapture, shouldRearm, nextChangedFrames, isSlideMotion, nextSlideSettled, autoStatusKey, REARM_SLIDE_SETTLED } from '../../utils/autoCapture';
 import { createLiveValue } from '../../utils/liveValue';
 import { DETECT_INTERVAL_MS, DETECT_IDLE_MS, STEADY_DRIFT, STEADY_FRAMES_NEEDED, MIN_FILL } from './scanConstants';
 
@@ -69,6 +69,9 @@ export function useScanPipeline({
   const lastSig = useRef(null);         // previous detection's appearance signature
   const capturedSig = useRef(null);     // signature at the last capture
   const changedFrames = useRef(0);      // consecutive settled frames of a different card
+  const sawSlide = useRef(false);       // physical slide/obscuration seen while disarmed
+  const slideSettled = useRef(0);       // consecutive settled frames after slide motion
+  const rearmedBySlide = useRef(false); // last re-arm came from a physical slide or empty mat
   const lastCaptureAt = useRef(0);      // debounce floor, not a cadence
   const autoScanRef = useRef(false);    // autoScan for the detection callback
   const minFillRef = useRef(MIN_FILL);  // gates, read from the detection callback
@@ -156,6 +159,8 @@ export function useScanPipeline({
     capturedQuad.current = lastRawQuad.current;
     capturedSig.current = lastSig.current;
     changedFrames.current = 0;
+    sawSlide.current = false;
+    slideSettled.current = 0;
     handleCaptureRef.current?.();
   };
 
@@ -235,14 +240,21 @@ export function useScanPipeline({
         // permission to fire — auto-scan then photographed an empty desk.
         bestFrame.current = { at: Date.now(), sharp: 0, fill: 0, steady: 0, none: true };
         // The frame emptying is the normal way a card is "finished": the user
-        // lifts it off the mat. Require a few consecutive empty frames so a
-        // hand passing over the card does not re-arm mid-scan.
+        // lifts it off the mat, or a new card sliding through a stand slot
+        // briefly obscures the previous card.
+        if (!autoArmed.current) {
+          sawSlide.current = true;
+          slideSettled.current = 0;
+        }
         emptyFrames.current += 1;
         const emptyMs = Date.now() - lastSeenAt.current;
         if (shouldRearm({ armed: autoArmed.current, emptyFrames: emptyFrames.current, emptyMs, quad: null, capturedQuad: capturedQuad.current })) {
           autoArmed.current = true;
           capturedQuad.current = null;
           resolvedDupIdRef.current = null;
+          sawSlide.current = false;
+          slideSettled.current = 0;
+          rearmedBySlide.current = true;
         }
         lastDrift.current = null;
         lastCorners.current = found.corners ?? null;
@@ -274,14 +286,28 @@ export function useScanPipeline({
       // quad counts too: the next card dropped onto the last one never empties
       // the frame and never moves the quad, and with auto-add on nothing else
       // re-arms (only the add drawer closing does, and auto-add skips it).
+      const prevSig = lastSig.current;
       changedFrames.current = nextChangedFrames(changedFrames.current, {
-        sig: found.sig, prevSig: lastSig.current, capturedSig: capturedSig.current,
+        sig: found.sig, prevSig, capturedSig: capturedSig.current,
       });
+      if (!autoArmed.current) {
+        if (isSlideMotion({ detected: true, sig: found.sig, prevSig, drift })) {
+          sawSlide.current = true;
+          slideSettled.current = 0;
+        } else {
+          slideSettled.current = nextSlideSettled(slideSettled.current, {
+            sawSlide: sawSlide.current, sig: found.sig, prevSig, drift, steadyDrift: STEADY_DRIFT,
+          });
+        }
+      }
       lastSig.current = found.sig || null;
-      if (shouldRearm({ armed: autoArmed.current, emptyFrames: 0, quad: found.quad, capturedQuad: capturedQuad.current, changedFrames: changedFrames.current })) {
+      if (shouldRearm({ armed: autoArmed.current, emptyFrames: 0, quad: found.quad, capturedQuad: capturedQuad.current, changedFrames: changedFrames.current, slideSettled: slideSettled.current })) {
+        rearmedBySlide.current = slideSettled.current >= REARM_SLIDE_SETTLED;
         autoArmed.current = true;
         capturedQuad.current = null;
         resolvedDupIdRef.current = null;
+        sawSlide.current = false;
+        slideSettled.current = 0;
       }
       setDetectQuad({ ...found, quad: smoothed.current });
       tryAutoCapture();
@@ -331,6 +357,7 @@ export function useScanPipeline({
   return {
     detectQuadStore, autoStateStore, detectStatsStore, detectorDown,
     autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
+    sawSlide, slideSettled, rearmedBySlide,
     lastCaptureAt, bestFrame, autoScanRef, minFillRef, minSteadyRef, showSettingsRef,
     frameWorthCapturing, refreshAutoState,
   };

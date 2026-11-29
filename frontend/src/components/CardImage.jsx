@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { cardBackFor } from '../utils/cardBack';
 import { artUrl, useCardArtIndex } from '../utils/cardArt';
+import { fallbackImageUrls, highResImageUrl } from '../utils/cardImageFallback';
+import { subscribeCardZoom, getCardZoomHighResSnapshot } from '../utils/cardZoom';
 import { isNative, isDeviceMode } from '../apiBase';
 
 // Every card image in the app. A drop-in for the plain <img src={card.image_url}>
@@ -29,7 +31,18 @@ import { isNative, isDeviceMode } from '../apiBase';
 // useBinderArt.js does for binder artwork (MOB-03). One fetch per card per art
 // index: a grid scrolling back over a card reuses it, and an upload or removal
 // (which replaces the index) fetches afresh. Device mode has no contributed art.
+// Scryfall serves MTG Battles, Rooms, and Planechase Planes as portrait images
+// printed 90° counterclockwise; rotating them 90° clockwise shows them upright.
+function isRotatedLandscapeMtg(card) {
+  if (!card || card.game !== 'mtg') return false;
+  const front = String(card.type_line || '').split('//')[0];
+  return /\b(Battle|Room)\b/i.test(front) || /^Plane\s*[—-]/i.test(front);
+}
+
 const blobArt = new WeakMap();   // art index Set -> Map(cardId -> Promise<string|null>)
+// Remember which image URLs loaded wider than tall (SWU Leaders/Bases, MTG
+// Battles, etc.) so VirtualGrid remounts render landscape on the first frame.
+const landscapeUrls = new Set();
 
 function fetchArtBlob(index, cardId) {
   let byCard = blobArt.get(index);
@@ -43,8 +56,10 @@ function fetchArtBlob(index, cardId) {
   return byCard.get(cardId);
 }
 
-export default function CardImage({ card, src, alt, game, ...imgProps }) {
+export default function CardImage({ card, src, alt, game, highRes = false, ...imgProps }) {
   const index = useCardArtIndex();
+  const zoomHighRes = useSyncExternalStore(subscribeCardZoom, getCardZoomHighResSnapshot, () => false);
+  const wantHighRes = highRes || zoomHighRes;
 
   // Collection rows carry the card's own id in card_id (id is the row's), while
   // search results and scan candidates are the card itself.
@@ -68,9 +83,12 @@ export default function CardImage({ card, src, alt, game, ...imgProps }) {
   let contributed = null;
   if (hasArt) contributed = viaBlob ? (fetched.cardId === cardId ? fetched.url : null) : artUrl(cardId);
 
+  const hiRes = wantHighRes ? highResImageUrl(provider) : null;
   const chain = [
     contributed,
+    hiRes,
     provider || null,
+    ...fallbackImageUrls(provider, card, { highRes: wantHighRes }),
     back,
   ].filter(Boolean);
 
@@ -89,6 +107,15 @@ export default function CardImage({ card, src, alt, game, ...imgProps }) {
 
   const current = chain[Math.min(step, chain.length - 1)];
   const isBack = current === back;
+  const [loadedLandscapeUrl, setLoadedLandscapeUrl] = useState(null);
+  const isNativeLandscape = !isBack && (
+    card?.orientation === 'landscape'
+    || landscapeUrls.has(current)
+    || loadedLandscapeUrl === current
+  );
+  const orientation = isNativeLandscape
+    ? 'landscape'
+    : (!isBack && isRotatedLandscapeMtg(card) ? 'landscape-rotated' : undefined);
 
   return (
     <img
@@ -97,9 +124,17 @@ export default function CardImage({ card, src, alt, game, ...imgProps }) {
       alt={alt ?? card?.name ?? ''}
       // Lets callers style or test the placeholder state without re-deriving it.
       data-card-back={isBack ? 'true' : undefined}
-      // A landscape card (a Riftbound battlefield) lies on its side in portrait
-      // slots; index.css turns it there. The drawn back is portrait, so not it.
-      data-orientation={card?.orientation === 'landscape' && !isBack ? 'landscape' : undefined}
+      // Horizontal cards (SWU Leaders/Bases, Riftbound Battlefields, MTG Battles):
+      // shown right-side-up in grids; native landscape cards rotate 90° in binders.
+      data-orientation={orientation}
+      onLoad={(e) => {
+        const { naturalWidth, naturalHeight } = e.currentTarget;
+        if (!isBack && naturalWidth > naturalHeight * 1.1 && !landscapeUrls.has(current)) {
+          landscapeUrls.add(current);
+          setLoadedLandscapeUrl(current);
+        }
+        imgProps.onLoad?.(e);
+      }}
       onError={(e) => {
         if (step < chain.length - 1) setStep(step + 1);
         imgProps.onError?.(e);

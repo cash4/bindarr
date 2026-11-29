@@ -4,7 +4,7 @@ const confetti = (options) => import('canvas-confetti').then(m => m.default(opti
 import { getCardDisplayName } from '../../utils/langHelper';
 import { resolveCardPrice } from '../../utils/resolveCardPrice';
 import { langName, langCode } from '../../utils/languages';
-import { rankByScore } from './scanDecision';
+import { rankByScore, resolveScanPrinting } from './scanDecision';
 
 // What happens to a card once the scanner has named it: filed straight away
 // (auto-add, with or without a countdown to cancel), offered in the add drawer to
@@ -15,7 +15,7 @@ import { rankByScore } from './scanDecision';
 // ensureCamera() reopens the camera if it is not running; setScanMatches and
 // setShowAllMatches drive the match picker, which the add drawer can return to.
 export function useAddFlow({
-  t, showToast, onAddSuccess, signal, scanGame, scanLang,
+  t, showToast, onAddSuccess, signal, scanGame, scanLang, scanPrinting = '',
   setRecentScans, setScanMatches, setShowAllMatches,
   lastScanImgRef, lastScanCroppedRef, lastAddedIdRef, resolvedDupIdRef,
   rearm, ensureCamera,
@@ -89,7 +89,7 @@ export function useAddFlow({
     // the duplicate path instead of auto-adding a second time.
     lastAddedIdRef.current = card.id;
     try {
-      const autoPrinting = overrides?.printing || ((card.rarity || '').toLowerCase().includes('holo') ? 'Holofoil' : 'Normal');
+      const autoPrinting = overrides?.printing || resolveScanPrinting(card, scanPrinting);
       const autoCondition = overrides?.condition || 'Near Mint';
       // See addLanguage: a localized printing files as itself, an English row files
       // as the language being scanned. Auto-add used to hard-code English, and then
@@ -183,12 +183,7 @@ export function useAddFlow({
     setScanMatches([]);
     setSelectedCard(card);
     setPurchasePrice(0);
-    const rarity = (card.rarity || '').toLowerCase();
-    if (rarity.includes('holo') || rarity.includes('secret') || rarity.includes('ultra') || rarity.includes('shining')) {
-      setPrinting('Holofoil');
-    } else {
-      setPrinting('Normal');
-    }
+    setPrinting(resolveScanPrinting(card, scanPrinting, { quickAdd: true }));
     setLanguage(addLanguage(card));
     setIsDrawerOpen(true);
   };
@@ -218,7 +213,7 @@ export function useAddFlow({
     setScanMatches([]);
     setQuantity(1);
     setCondition('Near Mint');
-    setPrinting('Normal');
+    setPrinting(scanPrinting || 'Normal');
     setLanguage(langName(scanLang));
     setPurchasePrice(0);
     rearm();

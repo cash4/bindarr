@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
 import { defaultGame, isGameEnabled } from '../../utils/games';
+import { getPrintings } from '../../utils/cardOptions';
 import { langName, isLanguageSupported } from '../../utils/languages';
 import { useStableCallback } from '../../utils/useStableCallback';
 import { MIN_FILL, STEADY_FRAMES_NEEDED, SCAN_PROFILES } from './scanConstants';
+import { sanitizeScanPrinting } from './scanDecision';
 
 // The scanner's settings: what is being fed in (game, language, sets), how it is
 // scanned (auto-add, detail, the auto-capture gates) and what is shown. Most are
@@ -14,6 +16,7 @@ import { MIN_FILL, STEADY_FRAMES_NEEDED, SCAN_PROFILES } from './scanConstants';
 // longer describe anything.
 
 const setsKey = (game, lang) => (lang === 'en' ? `scanner_set_${game}` : `scanner_set_${game}_${lang}`);
+const printingKey = (game) => `scanner_printing_${game}`;
 
 export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   const [showDetectOutline, setShowDetectOutlineState] = useState(() => localStorage.getItem('scan_outline') !== '0');
@@ -23,6 +26,11 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   // so condition/printing/quantity can be set before it is saved.
   const [autoAdd, setAutoAddState] = useState(() => localStorage.getItem('scan_auto_add') !== '0');
   const setAutoAdd = (on) => { setAutoAddState(on); localStorage.setItem('scan_auto_add', on ? '1' : '0'); };
+  // For card-scanning stands where identical copies are slid on top of each
+  // other: skip the repeat-card confirmation when the camera detected a real
+  // slide-in swap between captures.
+  const [autoAddDuplicates, setAutoAddDuplicatesState] = useState(() => localStorage.getItem('scan_auto_add_dups') === '1');
+  const setAutoAddDuplicates = (on) => { setAutoAddDuplicatesState(on); localStorage.setItem('scan_auto_add_dups', on ? '1' : '0'); };
   // Crop + candidate diagnostics. Useful when a scan misidentifies a card and
   // nowhere near useful enough to occupy the screen the rest of the time.
   const [showDebug, setShowDebugState] = useState(() => localStorage.getItem('scan_debug') === '1');
@@ -62,9 +70,24 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   // people scan a language at a time.
   const [scanLang, setScanLangState] = useState(() => localStorage.getItem('scanner_lang') || 'en');
   const setScanLang = (code) => { setScanLangState(code); localStorage.setItem('scanner_lang', code); };
+  // Which finish/printing is being fed in, remembered per game so a user can
+  // hand-sort by finish (e.g. Reverse Holofoil stack for Pokémon, Foil stack for
+  // MTG) and bulk-scan without adjusting each card. '' means Auto (guess from rarity).
+  const [scanPrinting, setScanPrintingState] = useState(() => {
+    const savedGame = localStorage.getItem('scanner_game');
+    const g = (savedGame && isGameEnabled(savedGame)) ? savedGame : (defaultGame() || 'pokemon');
+    return sanitizeScanPrinting(localStorage.getItem(printingKey(g)), getPrintings(g));
+  });
+  const setScanPrinting = (value) => {
+    const clean = sanitizeScanPrinting(value, getPrintings(scanGame));
+    setScanPrintingState(clean);
+    if (clean) localStorage.setItem(printingKey(scanGame), clean);
+    else localStorage.removeItem(printingKey(scanGame));
+  };
   const setScanGame = (g) => {
     setScanGameState(g);
     localStorage.setItem('scanner_game', g);
+    setScanPrintingState(sanitizeScanPrinting(localStorage.getItem(printingKey(g)), getPrintings(g)));
     if (!isLanguageSupported(g, scanLang)) {
       setScanLang('en');
       onScanLanguageReset(langName('en'));
@@ -186,10 +209,11 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   }, [scanGame, scanLang, catalogSwitched]);
 
   return {
-    showDetectOutline, setShowDetectOutline, autoAdd, setAutoAdd, showDebug, setShowDebug,
+    showDetectOutline, setShowDetectOutline, autoAdd, setAutoAdd,
+    autoAddDuplicates, setAutoAddDuplicates, showDebug, setShowDebug,
     showScanSettings, setShowScanSettings, minFill, setMinFill, minSteady, setMinSteady,
     scanDetail, setScanDetail, profile,
-    scanGame, setScanGame, scanLang, setScanLang,
+    scanGame, setScanGame, scanLang, setScanLang, scanPrinting, setScanPrinting,
     scanSetCodes, persistSets, scanSetParam, setInput, setSetInput, scanSets,
     onlyBuiltSets, setOnlyBuiltSets, setScanCode, toggleCode, toggleSetFamily,
     scanBuiltLangs, showLocalHint, dismissLocalHint, treeSets, selectedSetCount,

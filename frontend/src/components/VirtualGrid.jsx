@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { windowRange, trackCount, measureStride, rowOffset } from '../utils/windowing';
+import { CARD_ZOOM_EVENT } from '../utils/cardZoom';
 
 // The nearest ancestor that scrolls vertically, or null for the page itself.
 // The collection scrolls the window; the Unsorted queue scrolls its own column
@@ -90,12 +91,15 @@ const VirtualGrid = forwardRef(function VirtualGrid(
     // Capture catches the scroll of any ancestor, whichever one it turns out to be.
     window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', onScroll, { passive: true });
+    const onZoom = () => { measure(); onScroll(); };
+    window.addEventListener(CARD_ZOOM_EVENT, onZoom);
     // Also fires when a hidden tab is shown again (0 → real size).
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { measure(); onScroll(); }) : null;
     if (ro) ro.observe(el);
     return () => {
       window.removeEventListener('scroll', onScroll, { capture: true });
       window.removeEventListener('resize', onScroll);
+      window.removeEventListener(CARD_ZOOM_EVENT, onZoom);
       if (ro) ro.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(timer);
