@@ -45,7 +45,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
 
   // Background Gemini identification queue & review/recent lists
   const [queue, setQueue] = useState([]); // [{ id, frontImage, backImage }]
-  const [processingId, setProcessingId] = useState(null);
+  const processingRef = useRef(false);
+  const unmountedRef = useRef(false);
   const [reviewItems, setReviewItems] = useState([]); // [{ id, frontImage, backImage, card, error }]
   const [activeReviewId, setActiveReviewId] = useState(null);
   const [reviewForm, setReviewForm] = useState(null);
@@ -86,8 +87,10 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   };
 
   useEffect(() => {
+    unmountedRef.current = false;
     const holder = beepCtxRef;
     return () => {
+      unmountedRef.current = true;
       const ctx = holder.current;
       holder.current = null;
       if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
@@ -210,11 +213,12 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   handleCaptureRef.current = captureCurrentCard;
 
   // Background sequential Gemini worker with automatic 429 retry/backoff.
+  // Uses processingRef + unmountedRef so appending new items to `queue` never
+  // cancels an in-flight Gemini request.
   useEffect(() => {
-    if (processingId || queue.length === 0) return;
-    let cancelled = false;
+    if (processingRef.current || queue.length === 0) return;
     const item = queue[0];
-    setProcessingId(item.id);
+    processingRef.current = true;
 
     (async () => {
       try {
@@ -233,13 +237,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             lastErr = err;
             if (err.status === 429 && attempt < 2) {
               await sleep(4000 * (attempt + 1));
-              if (cancelled) return;
+              if (unmountedRef.current) return;
               continue;
             }
             break;
           }
         }
-        if (cancelled) return;
+        if (unmountedRef.current) return;
 
         if (lastErr || !data?.card) {
           setReviewItems((prev) => [...prev, {
@@ -269,13 +273,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               frontImage: item.frontImage,
               backImage: item.backImage || undefined,
             });
-            if (cancelled) return;
+            if (unmountedRef.current) return;
             setRecent((prev) => [saved.card, ...prev].slice(0, 12));
             showToast && showToast(t('sports.autoAddedToast', { name: saved.card?.name || c.player }));
             onAddSuccess && onAddSuccess();
             return;
           } catch (saveErr) {
-            if (cancelled) return;
+            if (unmountedRef.current) return;
             setReviewItems((prev) => [...prev, {
               id: item.id,
               frontImage: item.frontImage,
@@ -296,15 +300,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           error: '',
         }]);
       } finally {
-        if (!cancelled) {
-          setQueue((prev) => prev.slice(1));
-          setProcessingId(null);
+        processingRef.current = false;
+        if (!unmountedRef.current) {
+          setQueue((prev) => prev.filter((q) => q.id !== item.id));
         }
       }
     })();
-
-    return () => { cancelled = true; };
-  }, [queue, processingId, onAddSuccess, showToast, t]);
+  }, [queue, onAddSuccess, showToast, t]);
 
   // Open a review item into the editable form
   const openReview = (item) => {

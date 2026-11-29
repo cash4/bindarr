@@ -368,6 +368,14 @@ export function useCameraStream({ showToast, t, onBeforeOpen }) {
     setStream(next);
   };
 
+  const stopCamera = () => {
+    stopTracks(streamRef.current);
+    streamRef.current = null;
+    setStream(null);
+    setIsTorchOn(false);
+    setCameraActive(false);
+  };
+
   // What the picker calls a camera: its own label, or "Camera N" while labels
   // are withheld (no permission yet) or the device reports none.
   const cameraLabel = (d, i) => d.label || t('scan.cameraN', { n: i + 1 });
@@ -377,6 +385,6 @@ export function useCameraStream({ showToast, t, onBeforeOpen }) {
     stream, cameraActive, cameraErrorKey, isTorchOn,
     exposureCaps, exposure, setExposure, zoomCaps, zoom, videoInputs,
     videoRef, updateAdvancedConstraints, toggleTorch, changeExposure, changeZoom,
-    startCamera, switchCamera, cameraLabel, activeCameraId,
+    startCamera, stopCamera, switchCamera, cameraLabel, activeCameraId,
   };
 }
