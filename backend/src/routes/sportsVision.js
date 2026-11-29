@@ -210,12 +210,152 @@ function normalizeCardsightDetection(det, requestedSport) {
     front_back_match: true,
     mismatch_reason: '',
     cardsight_id: cleanText(card.id, 80) || null,
+    cardsight_parallel_id: cleanText(
+      topParallel && String(topParallel.confidence || '').toLowerCase() === 'high' ? topParallel.id : '',
+      80
+    ) || null,
     stock_image_url: /^https?:\/\//i.test(stockImageUrl) ? stockImageUrl : '',
     market_value: marketValue,
     grader,
     grade,
     cert_number: certNumber,
   };
+}
+
+function medianPrice(values) {
+  const nums = values.filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  if (!nums.length) return null;
+  const mid = Math.floor(nums.length / 2);
+  const val = nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+  return Math.round(val * 100) / 100;
+}
+
+// Compute a clean USD market estimate from CardSight PricingRecord[].
+// Prefers completed auction sales ("auction" = real sold bid price) when at
+// least 2 exist; otherwise falls back to the median of all records (including
+// Buy It Now "fixed" asks).
+function summarizePricingRecords(records) {
+  if (!Array.isArray(records) || !records.length) return { price: null, sampleSize: 0, basis: null };
+  const auctions = records.filter(r => r?.listing_type === 'auction' && Number.isFinite(Number(r.price)) && Number(r.price) > 0);
+  if (auctions.length >= 2) {
+    return {
+      price: medianPrice(auctions.map(r => Number(r.price))),
+      sampleSize: auctions.length,
+      basis: 'sold_auctions',
+    };
+  }
+  const allPrices = records.map(r => Number(r?.price)).filter(n => Number.isFinite(n) && n > 0);
+  if (!allPrices.length) return { price: null, sampleSize: 0, basis: null };
+  return {
+    price: medianPrice(allPrices),
+    sampleSize: allPrices.length,
+    basis: auctions.length ? 'mixed' : 'listings',
+  };
+}
+
+// Fetch pricing from CardSight for a known CardSight card UUID (and optional
+// parallel UUID + grader/grade).
+async function fetchCardSightPriceById({ cardId, parallelId, grader, grade, apiKey }) {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!UUID_RE.test(String(cardId || ''))) return null;
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+  const qs = new URLSearchParams({ limit: '30' });
+  if (UUID_RE.test(String(parallelId || ''))) qs.set('parallel_id', parallelId);
+
+  try {
+    const resp = await fetchImpl(`${baseUrl}/v1/pricing/${encodeURIComponent(cardId)}?${qs.toString()}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+
+    // If looking up a graded slab, try matching the grader + grade first.
+    if (grader && grader !== 'Raw' && grade != null && Array.isArray(data?.graded)) {
+      const gName = String(grader).toUpperCase();
+      const gVal = String(grade);
+      for (const comp of data.graded) {
+        const cName = String(comp?.company || comp?.company_name || comp?.name || '').toUpperCase();
+        if (cName && cName !== gName) continue;
+        const grades = Array.isArray(comp?.grades) ? comp.grades : [];
+        const match = grades.find(g => String(g?.grade_value || '') === gVal);
+        if (match?.records?.length) {
+          const summary = summarizePricingRecords(match.records);
+          if (summary.price != null) return { ...summary, cardsight_id: cardId, graded: true };
+        }
+      }
+    }
+
+    const rawRecords = Array.isArray(data?.raw?.records) ? data.raw.records : [];
+    const summary = summarizePricingRecords(rawRecords);
+    if (summary.price != null) return { ...summary, cardsight_id: cardId, graded: false };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// Chain CardSight catalog search -> pricing/{card_id}, with fallback to
+// /v1/pricing/search by listing title for manually entered or Gemini-identified cards.
+async function lookupCardSightPrice({ cardsightId, parallelId, player, year, brand, setName, number, parallel, sport, grader, grade, apiKey }) {
+  // 1. Direct lookup if we already have a CardSight card UUID.
+  if (cardsightId) {
+    const direct = await fetchCardSightPriceById({ cardId: cardsightId, parallelId, grader, grade, apiKey });
+    if (direct) return direct;
+  }
+
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+  const queryParts = [year, brand || setName, player, number ? `#${number}` : '', parallel && parallel !== 'Base' ? parallel : ''].filter(Boolean);
+  const q = queryParts.join(' ').trim();
+  if (!q) return null;
+
+  // 2. Chain /v1/catalog/search -> /v1/pricing/{card_id}
+  try {
+    const catQs = new URLSearchParams({ q: [player, number].filter(Boolean).join(' ') || q, type: 'card', take: '8' });
+    if (year && /^\d{4}/.test(year)) catQs.set('year', year.slice(0, 4));
+    const seg = CARDSIGHT_SEGMENTS[String(sport || '').toLowerCase()];
+    if (seg) catQs.set('segment', seg);
+    const catResp = await fetchImpl(`${baseUrl}/v1/catalog/search?${catQs.toString()}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (catResp.ok) {
+      const catData = await catResp.json();
+      const items = Array.isArray(catData?.cards) ? catData.cards
+        : (Array.isArray(catData?.results) ? catData.results : (Array.isArray(catData?.data) ? catData.data : []));
+      const wantNum = String(number || '').replace(/^#/, '').toLowerCase();
+      const wantPlayer = String(player || '').toLowerCase();
+      const best = items.find((it) => {
+        const itNum = String(it?.number || '').replace(/^#/, '').toLowerCase();
+        const itName = String(it?.name || '').toLowerCase();
+        return (!wantNum || itNum === wantNum) && (!wantPlayer || itName.includes(wantPlayer));
+      }) || items[0];
+      const foundId = best?.id || best?.card_id;
+      if (foundId) {
+        const byId = await fetchCardSightPriceById({ cardId: foundId, grader, grade, apiKey });
+        if (byId) return byId;
+      }
+    }
+  } catch {
+    // Fall through to title-based pricing search.
+  }
+
+  // 3. Fallback: /v1/pricing/search by listing title
+  try {
+    const pQs = new URLSearchParams({ q, limit: '20' });
+    const pResp = await fetchImpl(`${baseUrl}/v1/pricing/search?${pQs.toString()}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!pResp.ok) return null;
+    const pData = await pResp.json();
+    const results = Array.isArray(pData?.results) ? pData.results : [];
+    const summary = summarizePricingRecords(results);
+    if (summary.price != null) return { ...summary, cardsight_id: cardsightId || null, graded: false };
+  } catch {
+    // Ignore network error.
+  }
+  return null;
 }
 
 async function identifyWithCardSight({ front, sport, apiKey }) {
@@ -391,6 +531,22 @@ router.post('/identify', async (req, res) => {
       && !!csResult.card.player
       && (csResult.card.confidence === 'high' || (!geminiKey && csResult.card.confidence === 'medium'));
     if (acceptable) {
+      // Automatically enrich with CardSight pricing when we have a card UUID
+      // and pricing wasn't already included in the identify response.
+      if (csResult.card.market_value == null && csResult.card.cardsight_id) {
+        const priced = await fetchCardSightPriceById({
+          cardId: csResult.card.cardsight_id,
+          parallelId: csResult.card.cardsight_parallel_id,
+          grader: csResult.card.grader,
+          grade: csResult.card.grade,
+          apiKey: cardsightKey,
+        });
+        if (priced?.price != null) {
+          csResult.card.market_value = priced.price;
+          csResult.card.price_basis = priced.basis;
+          csResult.card.price_samples = priced.sampleSize;
+        }
+      }
       return res.json({
         provider: 'cardsight',
         model: 'cardsight',
@@ -444,6 +600,39 @@ router.post('/identify', async (req, res) => {
   }
   const status = csResult?.status === 429 ? 429 : 502;
   return res.status(status).json({ error: csResult?.reason || 'CardSight identification failed.' });
+});
+
+router.post('/price', async (req, res) => {
+  const apiKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
+  if (!apiKey) {
+    return res.status(503).json({ error: 'CARDSIGHT_API_KEY is not configured on the server.' });
+  }
+  const b = req.body || {};
+  const result = await lookupCardSightPrice({
+    cardsightId: cleanText(b.cardsight_id, 80),
+    parallelId: cleanText(b.cardsight_parallel_id, 80),
+    player: cleanText(b.player, 120),
+    year: cleanText(b.year, 10),
+    brand: cleanText(b.brand, 80),
+    setName: cleanText(b.set_name, 140),
+    number: cleanText(b.number, 40).replace(/^#/, ''),
+    parallel: cleanText(b.parallel, 80),
+    sport: cleanText(b.sport, 40),
+    grader: cleanText(b.grader, 16),
+    grade: b.grade !== '' && b.grade != null ? Number(b.grade) : null,
+    apiKey,
+  });
+  if (!result) {
+    return res.status(404).json({ error: 'No CardSight pricing found for this card.' });
+  }
+  res.json({
+    market_value: result.price,
+    sample_size: result.sampleSize,
+    basis: result.basis,
+    cardsight_id: result.cardsight_id,
+    graded: result.graded,
+    source: 'cardsight',
+  });
 });
 
 router.post('/cards', async (req, res) => {

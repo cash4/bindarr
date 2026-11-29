@@ -333,9 +333,14 @@ function CameraScanner({ onAddSuccess, showToast }) {
         // A different card is now in frame — clear the skip guard so the old
         // resolved-duplicate card is scannable again later.
         resolvedDupIdRef.current = null;
-        // countdown 0 (Turbo): add immediately, no confirm-modal idle. Higher
-        // tiers show the countdown overlay so the user can cancel a mis-scan.
-        if (profile.countdown === 0) {
+        // countdown 0 (Turbo) OR a very high-confidence lock (ORB >= 24 inliers
+        // or CLIP >= 0.80 with clean margin): add immediately with a toast
+        // instead of holding a countdown modal with buttons on screen.
+        const matchMeta = matches[0].__match;
+        const veryHighConfidence = !!matchMeta && (
+          (Number(matchMeta.inliers) >= 24) || (Number(matchMeta.score) >= 0.80)
+        );
+        if (profile.countdown === 0 || veryHighConfidence) {
           autoAddCard(matches[0]);
         } else {
           flow.setAutoAddTargetCard(matches[0]);

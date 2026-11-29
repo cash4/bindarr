@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info, ScanLine, FileImage, FileSpreadsheet } from 'lucide-react';
+import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info, ScanLine, FileImage, FileSpreadsheet, DollarSign } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 import { isGameEnabled } from '../utils/games';
@@ -188,6 +188,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
   const [frontOriginal, setFrontOriginal] = useState('');
   const [backImage, setBackImage] = useState('');
   const [identifying, setIdentifying] = useState(false);
+  const [pricingLoading, setPricingLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confidence, setConfidence] = useState(null);
   const [identifiedBy, setIdentifiedBy] = useState(null); // { provider, fallbackUsed, fallbackReason }
@@ -273,6 +274,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         grade: c.grade != null ? String(c.grade) : prev.grade,
         cert_number: c.cert_number || prev.cert_number,
         cardsight_id: c.cardsight_id || '',
+        cardsight_parallel_id: c.cardsight_parallel_id || '',
         notes: c.notes || '',
       }));
       setConfidence(c.confidence || 'medium');
@@ -287,6 +289,42 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
       setError(err.message || t('sports.errIdentify'));
     } finally {
       setIdentifying(false);
+    }
+  };
+
+  const handleFetchPrice = async () => {
+    if (!form.player.trim() && !form.cardsight_id) return;
+    setPricingLoading(true);
+    setError('');
+    try {
+      const { data } = await sendJson('/api/sports/price', 'POST', {
+        cardsight_id: form.cardsight_id || undefined,
+        cardsight_parallel_id: form.cardsight_parallel_id || undefined,
+        player: form.player,
+        year: form.year,
+        brand: form.brand,
+        set_name: form.set_name,
+        number: form.number,
+        parallel: form.parallel,
+        sport: form.sport,
+        grader: form.grader,
+        grade: form.grader !== 'Raw' && form.grade !== '' ? Number(form.grade) : null,
+      });
+      if (data?.market_value != null) {
+        setForm((prev) => ({
+          ...prev,
+          market_value: String(data.market_value),
+          cardsight_id: data.cardsight_id || prev.cardsight_id,
+        }));
+        showToast && showToast(t('sports.priceFoundToast', {
+          price: Number(data.market_value).toFixed(2),
+          count: data.sample_size || 1,
+        }));
+      }
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.priceNotFound'));
+    } finally {
+      setPricingLoading(false);
     }
   };
 
@@ -813,16 +851,31 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
           </div>
           <div>
             <label style={fieldLabelStyle} htmlFor="sports-value">{t('sports.marketValue')}</label>
-            <input
-              id="sports-value"
-              className="input-control"
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="0.00"
-              value={form.market_value}
-              onChange={(e) => setField('market_value', e.target.value)}
-            />
+            <div style={{ display: 'flex', gap: '0.35rem' }}>
+              <input
+                id="sports-value"
+                className="input-control"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0.00"
+                value={form.market_value}
+                onChange={(e) => setField('market_value', e.target.value)}
+              />
+              {status?.cardsight && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '0.35rem 0.55rem', flexShrink: 0 }}
+                  disabled={pricingLoading || (!form.player.trim() && !form.cardsight_id)}
+                  onClick={handleFetchPrice}
+                  title={t('sports.fetchPriceHint')}
+                  aria-label={t('sports.fetchPriceHint')}
+                >
+                  <DollarSign size={14} />
+                </button>
+              )}
+            </div>
           </div>
           <div>
             <label style={fieldLabelStyle} htmlFor="sports-grader">{t('sports.grader')}</label>

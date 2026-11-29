@@ -29,7 +29,7 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   // For card-scanning stands where identical copies are slid on top of each
   // other: skip the repeat-card confirmation when the camera detected a real
   // slide-in swap between captures.
-  const [autoAddDuplicates, setAutoAddDuplicatesState] = useState(() => localStorage.getItem('scan_auto_add_dups') === '1');
+  const [autoAddDuplicates, setAutoAddDuplicatesState] = useState(() => localStorage.getItem('scan_auto_add_dups') !== '0');
   const setAutoAddDuplicates = (on) => { setAutoAddDuplicatesState(on); localStorage.setItem('scan_auto_add_dups', on ? '1' : '0'); };
   // Crop + candidate diagnostics. Useful when a scan misidentifies a card and
   // nowhere near useful enough to occupy the screen the rest of the time.

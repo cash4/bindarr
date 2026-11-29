@@ -343,6 +343,54 @@ async function main() {
     assert.strictEqual(fbRes.card.player, 'Josh Allen');
     assert.strictEqual(calls.length, 2, 'tried CardSight then fell back to Gemini');
 
+    // 8. Chained CardSight pricing lookup (catalog/search -> pricing/{card_id}) for manual/Gemini cards.
+    const csUuid = '11111111-2222-3333-4444-555555555555';
+    sportsRouter._setFetch(async (url) => {
+      if (url.includes('/v1/catalog/search')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            cards: [{ id: csUuid, name: 'Max Scherzer', number: '6' }],
+          }),
+        };
+      }
+      if (url.includes(`/v1/pricing/${csUuid}`)) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            raw: {
+              records: [
+                { price: 2.5, listing_type: 'auction', source: 'ebay' },
+                { price: 4.0, listing_type: 'auction', source: 'ebay' },
+                { price: 3.0, listing_type: 'auction', source: 'ebay' },
+                { price: 25.0, listing_type: 'fixed', source: 'ebay' },
+              ],
+            },
+            graded: [],
+          }),
+        };
+      }
+      throw new Error(`Unexpected pricing URL: ${url}`);
+    });
+    r = await fetch(`${base}/price`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        player: 'Max Scherzer',
+        year: '2019',
+        brand: 'Topps',
+        number: '6',
+        sport: 'Baseball',
+      }),
+    });
+    assert.strictEqual(r.status, 200);
+    const priceRes = await r.json();
+    assert.strictEqual(priceRes.market_value, 3, 'median of 3 sold auctions (2.5, 3.0, 4.0) ignores inflated fixed ask');
+    assert.strictEqual(priceRes.cardsight_id, csUuid);
+    assert.strictEqual(priceRes.basis, 'sold_auctions');
+
     console.log('sportsvision.test.js: all assertions passed');
   } finally {
     sportsRouter._setFetch(null);

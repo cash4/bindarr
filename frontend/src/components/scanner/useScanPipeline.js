@@ -301,7 +301,7 @@ export function useScanPipeline({
         }
       }
       lastSig.current = found.sig || null;
-      if (shouldRearm({ armed: autoArmed.current, emptyFrames: 0, quad: found.quad, capturedQuad: capturedQuad.current, changedFrames: changedFrames.current, slideSettled: slideSettled.current })) {
+      if (!autoArmed.current && shouldRearm({ armed: false, emptyFrames: 0, quad: found.quad, capturedQuad: capturedQuad.current, changedFrames: changedFrames.current, slideSettled: slideSettled.current })) {
         rearmedBySlide.current = slideSettled.current >= REARM_SLIDE_SETTLED;
         autoArmed.current = true;
         capturedQuad.current = null;
