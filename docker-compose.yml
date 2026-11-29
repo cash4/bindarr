@@ -10,8 +10,8 @@ services:
     # scanning needs a secure context, so phones must use https://<host>:3443).
     # Publish only the one you actually use, or both.
     ports:
-      - "3001:3001"                     # HTTP
-      - "3443:3443"                     # HTTPS (self-signed cert unless SSL_CERT_PATH is set)
+      - "${BINDARR_HTTP_PORT:-3001}:3001" # HTTP
+      - "${BINDARR_HTTPS_PORT:-3443}:3443" # HTTPS (self-signed cert unless SSL_CERT_PATH is set)
     environment:
       - HTTPS_PORT=3443                    # Image default. Set to "" to serve plain HTTP only (no camera scanning off-localhost)
       # Everything below is optional. Uncomment and set as needed.
