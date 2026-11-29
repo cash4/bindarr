@@ -30,7 +30,4 @@ services:
       # - TRUST_PROXY=                     # "1" behind a TLS-terminating reverse proxy so rate limiting sees the real client IP
       # - NOTIFY_ALLOW_PRIVATE=            # "true" lets notifications reach LAN/Docker hosts (e.g. a local ntfy). See .env.example
     volumes:
-      - bindarr-data:/app/database
-
-volumes:
-  bindarr-data:
+      - ./data:/app/database

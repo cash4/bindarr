@@ -13,6 +13,7 @@ out/
 *.db-journal
 *.sqlite
 backend/database/
+/data/
 
 # Environment files
 .env
