@@ -12,6 +12,7 @@ import { useCameraStream } from './scanner/useCameraStream';
 import { useScanPipeline } from './scanner/useScanPipeline';
 import { useGuideGesture } from './scanner/useGuideGesture';
 import { useStableCallback } from '../utils/useStableCallback';
+import { signatureDistance } from '../utils/cardSignature';
 import { buildFramedCanvas as frameCanvas, buildFullVideoCanvas, localDewarpCard } from './scanner/scanFrame';
 import { DetectOutline, AutoStatePill } from './scanner/LiveOverlays';
 
@@ -61,6 +62,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const loadingRef = useRef(false);
   const captureBlockedRef = useRef(false);
   const resolvedDupIdRef = useRef(null);
+  const lastCapturedSigRef = useRef(null);
+  const lastAutoCaptureAtRef = useRef(0);
 
   // Mirror state in refs for the camera auto-capture callback
   const captureModeRef = useRef(captureMode);
@@ -145,11 +148,11 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     handleCaptureRef, loadingRef, captureBlockedRef, resolvedDupIdRef, t,
   });
   autoScanRef.current = autoScan;
-  // Sports cards in a fixed scanning stand often sit farther from the lens or
-  // have glossy/white borders — relax fill (0.28 vs 0.55) and steady frames (2)
-  // so auto-capture fires reliably without needing to move the stand.
-  minFillRef.current = 0.28;
-  minSteadyRef.current = 2;
+  // Sports cards in a fixed scanning stand often sit farther from the lens —
+  // relax fill to 0.35, but require 4 steady frames so glossy chrome shimmer
+  // doesn't trigger false captures.
+  minFillRef.current = 0.35;
+  minSteadyRef.current = 4;
 
   const rearmFromPill = useStableCallback(() => {
     autoArmed.current = true;
@@ -164,10 +167,27 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   // Capture current card from camera:
   // - `cropped`: perspective-straightened card-only JPEG for saving as collection art
   // - `framed`: FULL oriented camera frame (like a normal phone photo) for CardSight AI
-  const captureCurrentCard = useCallback(() => {
+  const captureCurrentCard = useCallback((manual = false) => {
     const v = videoRef.current;
     const guideEl = document.querySelector('.scan-card-guide');
     if (!v?.videoWidth || !guideEl) return;
+
+    const now = Date.now();
+    // Guard against auto-capture firing repeatedly on a stationary card in a
+    // stand (e.g. glossy chrome shimmer or a single dropped corner frame).
+    if (!manual) {
+      if (now - lastAutoCaptureAtRef.current < 1800) {
+        autoArmed.current = false;
+        return;
+      }
+      if (lastCapturedSigRef.current && lastSig.current
+        && signatureDistance(lastCapturedSigRef.current, lastSig.current) < 0.11) {
+        autoArmed.current = false;
+        capturedSig.current = lastCapturedSigRef.current;
+        refreshAutoState();
+        return;
+      }
+    }
 
     const fullCanvas = buildFramedCanvas(v, guideEl, 0);
     if (!fullCanvas) return;
@@ -175,14 +195,16 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     const wholeFrameCanvas = buildFullVideoCanvas(v, 1400);
     const framed = (wholeFrameCanvas || fullCanvas).toDataURL('image/jpeg', 0.9);
     // Perspective-warp the detected 4 corners to a straight, card-only rectangle
-    // (750x1050 portrait or 1050x750 landscape). Fall back to guide crop if no quad.
+    // (745x1043 portrait or 1043x745 landscape). Fall back to guide crop if no quad.
     const quad = lastRawQuad.current;
     const cropped = (quad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef))
       || fullCanvas.toDataURL('image/jpeg', 0.9);
 
     // Disarm auto-capture until card slides out or flips
     autoArmed.current = false;
-    lastCaptureAt.current = Date.now();
+    lastCaptureAt.current = now;
+    lastAutoCaptureAtRef.current = now;
+    lastCapturedSigRef.current = lastSig.current;
     capturedQuad.current = quad ? quad.map(p => ({ ...p })) : null;
     capturedSig.current = lastSig.current;
     changedFrames.current = 0;
@@ -223,7 +245,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     refreshAutoState, signal, enqueuePair,
   ]);
 
-  handleCaptureRef.current = captureCurrentCard;
+  handleCaptureRef.current = () => captureCurrentCard(false);
 
   // Background sequential Gemini worker with automatic 429 retry/backoff.
   // Uses processingRef + unmountedRef so appending new items to `queue` never
@@ -762,7 +784,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                   type="button"
                   className="btn btn-primary"
                   style={{ fontSize: '0.82rem' }}
-                  onClick={captureCurrentCard}
+                  onClick={() => captureCurrentCard(true)}
                 >
                   <Camera size={15} />
                   <span>{t('sports.captureNow')}</span>

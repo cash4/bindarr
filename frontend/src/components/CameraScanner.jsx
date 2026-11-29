@@ -343,8 +343,10 @@ function CameraScanner({ onAddSuccess, showToast }) {
         if (profile.countdown === 0 || veryHighConfidence) {
           autoAddCard(matches[0]);
         } else {
+          // Questionable / borderline match: hold open indefinitely until the
+          // user confirms, edits, picks an alternative, or cancels.
           flow.setAutoAddTargetCard(matches[0]);
-          flow.setAutoAddCountdown(profile.countdown);
+          flow.setAutoAddCountdown(null);
         }
         setScanMatches([]);
       } else {

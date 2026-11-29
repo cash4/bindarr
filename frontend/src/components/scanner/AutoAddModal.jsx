@@ -50,7 +50,7 @@ function AutoAddModal({
           title={autoAddEditing ? undefined : 'Tap to change condition/foil'}
         >
           <img src={autoAddTargetCard.image_url} alt={getCardDisplayName(autoAddTargetCard.name, addLanguage(autoAddTargetCard), autoAddTargetCard.printed_name)} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '6px', boxShadow: 'var(--shadow-glow)' }} />
-          {!autoAddEditing && (
+          {!autoAddEditing && autoAddCountdown !== null && (
             <div style={{
               position: 'absolute',
               top: '-10px',
@@ -117,7 +117,11 @@ function AutoAddModal({
           </div>
         ) : (
           <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{t('scan.autoAddingIn', { seconds: autoAddCountdown })}</span>
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              {autoAddCountdown !== null
+                ? t('scan.autoAddingIn', { seconds: autoAddCountdown })
+                : t('scan.verifyMatch')}
+            </span>
             <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{t('scan.tapToChange')}</span>
             <div style={{ display: 'flex', gap: '0.5rem', width: '100%', marginTop: '0.5rem' }}>
               <button

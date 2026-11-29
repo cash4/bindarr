@@ -2211,6 +2211,7 @@
   "prefs.defaultGameHintSingle": "Only one card type is shown, so everything opens scoped to it.",
   "scan.fetchingCandidates": "Fetching candidate cards...",
   "scan.autoAddingIn": "Auto-adding to collection in {seconds}s...",
+  "scan.verifyMatch": "Please confirm this match before adding.",
   "scan.notThisOne": "Not this one?",
   "scan.seeAllMatches": "See all {n} matches",
   "scan.seeMoreMatches": "See {n} more",
