@@ -484,7 +484,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
                       <div className="tcg-card-name" style={have ? undefined : { color: 'var(--text-secondary)' }}>{displayName(card)}</div>
                       <div className="tcg-card-meta">
                         <span>#{card.number}</span>
-                        {!done && card.price != null && <span className="tcg-card-price">{showPrice(card.price, card.price_currency).text}</span>}
+                        {card.price != null && <span className="tcg-card-price">{showPrice(card.price, card.price_currency).text}</span>}
                       </div>
                       {variantView && card.variants.length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '0.2rem' }}>

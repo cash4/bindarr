@@ -858,10 +858,13 @@ async function embedPhase(job) {
       inflight.delete(settled.task.id);
       if (settled.err) {
         failed++;
-        // A permanent 404 (never 5xx/timeout) means the provider has no artwork at
-        // that URL. Clearing it removes the stuck "not indexed yet" warning and
-        // stops future builds from retrying the same dead URLs.
-        if (settled.err.status === 404 && !settled.task.id.endsWith('_back')) {
+        // A permanent 404 (or 403 on TCGplayer's CloudFront CDN, which answers
+        // 403 for products with no image) means there is no artwork at that URL.
+        // Clearing it removes the stuck "not indexed yet" warning and stops
+        // future builds from retrying the same dead URLs.
+        const missingArt = settled.err.status === 404
+          || (settled.err.status === 403 && String(settled.task.url || '').startsWith('https://tcgplayer-cdn.tcgplayer.com/'));
+        if (missingArt && !settled.task.id.endsWith('_back')) {
           await db.run(`UPDATE card_cache SET image_url = '' WHERE id = ?`, [settled.task.id]).catch(() => {});
         }
       } else {
