@@ -124,6 +124,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
 
   const {
     cameraActive, cameraErrorKey, isTorchOn, videoInputs, activeCameraId,
+    zoomCaps, zoom, changeZoom, exposureCaps, exposure, changeExposure,
     videoRef, startCamera, stopCamera, switchCamera, toggleTorch, cameraLabel,
   } = useCameraStream({
     showToast,
@@ -138,12 +139,17 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const {
     detectQuadStore, autoStateStore, detectorDown,
     autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
-    sawSlide, slideSettled, lastCaptureAt, autoScanRef, refreshAutoState,
+    sawSlide, slideSettled, lastCaptureAt, autoScanRef, minFillRef, minSteadyRef, refreshAutoState,
   } = useScanPipeline({
     cameraActive, autoScan, videoRef, buildFramedCanvas,
     handleCaptureRef, loadingRef, captureBlockedRef, resolvedDupIdRef, t,
   });
   autoScanRef.current = autoScan;
+  // Sports cards in a fixed scanning stand often sit farther from the lens or
+  // have glossy/white borders — relax fill (0.28 vs 0.55) and steady frames (2)
+  // so auto-capture fires reliably without needing to move the stand.
+  minFillRef.current = 0.28;
+  minSteadyRef.current = 2;
 
   const rearmFromPill = useStableCallback(() => {
     autoArmed.current = true;
@@ -782,6 +788,39 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                   <span>{t('sports.stopCamera')}</span>
                 </button>
               </div>
+
+              {(zoomCaps || exposureCaps) && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', justifyContent: 'center', fontSize: '0.76rem', color: 'var(--text-secondary)', padding: '0.25rem 0.5rem' }}>
+                  {zoomCaps && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <span>{t('scan.zoom')} {Number(zoom).toFixed(1)}×</span>
+                      <input
+                        type="range"
+                        min={zoomCaps.min}
+                        max={zoomCaps.max}
+                        step={zoomCaps.step || 0.1}
+                        value={zoom}
+                        onChange={(e) => changeZoom(parseFloat(e.target.value))}
+                        style={{ width: '110px' }}
+                      />
+                    </label>
+                  )}
+                  {exposureCaps && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <span>{t('scan.exposure')} {Number(exposure).toFixed(1)}</span>
+                      <input
+                        type="range"
+                        min={exposureCaps.min}
+                        max={exposureCaps.max}
+                        step={exposureCaps.step || 0.1}
+                        value={exposure}
+                        onChange={(e) => changeExposure(parseFloat(e.target.value))}
+                        style={{ width: '110px' }}
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
