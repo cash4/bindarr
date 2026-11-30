@@ -464,7 +464,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         active ? <SportsLiveScanner status={status} onAddSuccess={onAddSuccess} showToast={showToast} /> : null
       ) : entryMode === 'csv' ? (
         <>
-          <SportsSetManager refreshKey={setsRefreshKey} onChanged={onAddSuccess} showToast={showToast} />
+          <SportsSetManager cardsightConfigured={!!status?.cardsight} refreshKey={setsRefreshKey} onChanged={onAddSuccess} showToast={showToast} />
           <form className="glass-panel" onSubmit={handleCsvImport} style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.csvTitle')}</h3>

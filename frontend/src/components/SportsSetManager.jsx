@@ -1,15 +1,26 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Trash2, ChevronDown, ChevronUp, X, RefreshCw, Sparkles } from 'lucide-react';
+import { Trash2, ChevronDown, ChevronUp, X, RefreshCw, Sparkles, Search, Download } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 
-export default function SportsSetManager({ refreshKey = 0, onChanged, showToast }) {
+const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
+
+export default function SportsSetManager({ cardsightConfigured = false, refreshKey = 0, onChanged, showToast }) {
   const { t } = useT();
   const [sets, setSets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [expandedSetId, setExpandedSetId] = useState(null);
   const [setCards, setSetCards] = useState({}); // setId -> cards[]
+
+  // CardSight catalog set search & 1-click import
+  const [csQuery, setCsQuery] = useState('');
+  const [csSport, setCsSport] = useState('Baseball');
+  const [csYear, setCsYear] = useState('');
+  const [csSearching, setCsSearching] = useState(false);
+  const [csResults, setCsResults] = useState([]);
+  const [csError, setCsError] = useState('');
+  const [csImportingId, setCsImportingId] = useState(null);
 
   const loadSets = useCallback(async (signal) => {
     setLoading(true);
@@ -109,8 +120,130 @@ export default function SportsSetManager({ refreshKey = 0, onChanged, showToast 
     }
   };
 
+  const handleCsSearch = async (e) => {
+    e.preventDefault();
+    if (csQuery.trim().length < 2) return;
+    setCsSearching(true);
+    setCsError('');
+    try {
+      const qs = new URLSearchParams({ q: csQuery.trim(), sport: csSport });
+      if (csYear.trim()) qs.set('year', csYear.trim());
+      const { data } = await fetchJson(`/api/sports/cardsight/sets?${qs.toString()}`);
+      const list = Array.isArray(data?.sets) ? data.sets : [];
+      setCsResults(list);
+      if (!list.length) setCsError(t('sports.csNoSetsFound'));
+    } catch (err) {
+      setCsError(err.message || t('sports.csSearchErr'));
+      setCsResults([]);
+    } finally {
+      setCsSearching(false);
+    }
+  };
+
+  const handleCsImport = async (csSet) => {
+    setCsImportingId(csSet.id);
+    setCsError('');
+    try {
+      const { data } = await sendJson('/api/sports/sets/import-cardsight', 'POST', {
+        cardsight_set_id: csSet.id,
+        set_name: csSet.display_name,
+        sport: csSport,
+        year: csSet.year || csYear.trim(),
+      });
+      showToast && showToast(t('sports.csvImportedToast', { count: data.imported, set: data.set_name }));
+      await loadSets();
+      onChanged && onChanged();
+    } catch (err) {
+      setCsError(err.message || t('sports.csImportErr'));
+    } finally {
+      setCsImportingId(null);
+    }
+  };
+
   return (
-    <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      {cardsightConfigured && (
+        <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.csImportTitle')}</h3>
+            <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              {t('sports.csImportSubtitle')}
+            </p>
+          </div>
+
+          <form onSubmit={handleCsSearch} className="sports-form-grid">
+            <div className="sports-form-wide">
+              <input
+                className="input-control"
+                type="text"
+                placeholder={t('sports.csSearchPlaceholder')}
+                value={csQuery}
+                onChange={(e) => setCsQuery(e.target.value)}
+              />
+            </div>
+            <div>
+              <select className="select-control" value={csSport} onChange={(e) => setCsSport(e.target.value)}>
+                {SPORTS.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </div>
+            <div style={{ display: 'flex', gap: '0.4rem' }}>
+              <input
+                className="input-control"
+                type="text"
+                placeholder={t('sports.year')}
+                value={csYear}
+                onChange={(e) => setCsYear(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                style={{ flexShrink: 0, padding: '0.4rem 0.75rem' }}
+                disabled={csSearching || csQuery.trim().length < 2}
+              >
+                <Search size={14} />
+                <span>{csSearching ? t('sports.csSearching') : t('sports.csSearchBtn')}</span>
+              </button>
+            </div>
+          </form>
+
+          {csError && (
+            <div style={{ fontSize: '0.82rem', color: '#f87171' }}>{csError}</div>
+          )}
+
+          {csResults.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '280px', overflowY: 'auto' }}>
+              {csResults.map((s) => (
+                <div
+                  key={s.id}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap',
+                    padding: '0.55rem 0.75rem', borderRadius: '8px', background: 'var(--bg-secondary)', border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                    <div style={{ fontWeight: 600, fontSize: '0.86rem', color: 'var(--text-strong)' }}>{s.display_name}</div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                      {s.name}{s.card_count > 0 ? ` · ${s.card_count} cards` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ fontSize: '0.76rem', padding: '0.32rem 0.65rem' }}
+                    disabled={csImportingId !== null}
+                    onClick={() => handleCsImport(s)}
+                  >
+                    <Download size={13} />
+                    <span>{csImportingId === s.id ? t('sports.csvImporting') : t('sports.csImportBtn')}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="glass-panel" style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem' }}>
         <div>
           <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.manageSetsTitle')}</h3>
@@ -258,6 +391,7 @@ export default function SportsSetManager({ refreshKey = 0, onChanged, showToast 
           })}
         </div>
       )}
+      </div>
     </div>
   );
 }

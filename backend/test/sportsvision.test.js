@@ -391,6 +391,61 @@ async function main() {
     assert.strictEqual(priceRes.cardsight_id, csUuid);
     assert.strictEqual(priceRes.basis, 'sold_auctions');
 
+    // 9. Search and import a set checklist directly from CardSight.
+    const csSetUuid = '22222222-3333-4444-5555-666666666666';
+    const csRelUuid = '33333333-4444-5555-6666-777777777777';
+    sportsRouter._setFetch(async (url) => {
+      if (url.includes('/v1/catalog/search') && url.includes('type=release')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ results: [{ id: csRelUuid, name: '2019 Topps' }] }),
+        };
+      }
+      if (url.includes(`/v1/catalog/sets?releaseId=${csRelUuid}`)) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sets: [{ id: csSetUuid, name: 'Base Set', releaseName: '2019 Topps', releaseYear: '2019', cardCount: 2 }],
+          }),
+        };
+      }
+      if (url.includes('/v1/catalog/search') && url.includes('type=set')) {
+        return { ok: true, status: 200, json: async () => ({ results: [] }) };
+      }
+      if (url.includes(`/v1/catalog/sets/${csSetUuid}/cards`)) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            total_count: 2,
+            cards: [
+              { id: csUuid, number: '6', name: 'Max Scherzer', setName: 'Base Set', releaseName: '2019 Topps', releaseYear: '2019', attributes: [] },
+              { id: '44444444-5555-6666-7777-888888888888', number: '1', name: 'Ronald Acuna Jr.', setName: 'Base Set', releaseName: '2019 Topps', releaseYear: '2019', attributes: ['Rookie'] },
+            ],
+          }),
+        };
+      }
+      throw new Error(`Unexpected CardSight set URL: ${url}`);
+    });
+    r = await fetch(`${base}/cardsight/sets?q=2019+Topps&sport=Baseball`);
+    assert.strictEqual(r.status, 200);
+    const searchSets = await r.json();
+    assert.strictEqual(searchSets.sets.length, 1);
+    assert.strictEqual(searchSets.sets[0].display_name, '2019 Topps');
+
+    r = await fetch(`${base}/sets/import-cardsight`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cardsight_set_id: csSetUuid, set_name: '2019 Topps', sport: 'Baseball', year: '2019' }),
+    });
+    assert.strictEqual(r.status, 201);
+    const csImp = await r.json();
+    assert.strictEqual(csImp.imported, 2);
+    const csListing = await setListing.getListing('sports', csImp.set_id, 'en');
+    assert.strictEqual(csListing.ids.length, 2);
+
     console.log('sportsvision.test.js: all assertions passed');
   } finally {
     sportsRouter._setFetch(null);

@@ -1206,4 +1206,207 @@ router.delete('/cards/:cardId', async (req, res) => {
   }
 });
 
+// Build a readable display set name from CardSight releaseName + setName + year.
+function formatCardsightSetName({ year, releaseName, setName }) {
+  const y = cleanText(year, 10).replace(/[^0-9-]/g, '');
+  const rel = cleanText(releaseName, 120);
+  const sub = cleanText(setName, 120);
+  const parts = [];
+  if (y && rel && !rel.includes(y)) parts.push(y);
+  if (rel) parts.push(rel);
+  if (sub && !/^base(\s+set)?$/i.test(sub) && !rel.toLowerCase().includes(sub.toLowerCase())) {
+    parts.push(sub);
+  }
+  return parts.join(' ').slice(0, 140) || sub || rel || 'Sports Set';
+}
+
+// Search CardSight's catalog for sets (and releases -> sets) to import as Browse checklists.
+router.get('/cardsight/sets', async (req, res) => {
+  const apiKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
+  if (!apiKey) {
+    return res.status(503).json({ error: 'CARDSIGHT_API_KEY is not configured on the server.' });
+  }
+  const q = cleanText(req.query.q, 160);
+  if (q.length < 2) {
+    return res.status(400).json({ error: 'Enter at least 2 characters to search CardSight sets.' });
+  }
+  const sport = cleanText(req.query.sport, 40);
+  const year = cleanText(req.query.year, 10).replace(/[^0-9-]/g, '');
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+  const seg = CARDSIGHT_SEGMENTS[sport.toLowerCase()] || '';
+
+  try {
+    const out = [];
+    const seen = new Set();
+    const pushSet = (s) => {
+      const id = cleanText(s?.id, 80);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const releaseName = cleanText(s.releaseName || s.release_name || '', 120);
+      const setName = cleanText(s.name || s.setName || '', 120);
+      const relYear = cleanText(s.releaseYear || s.year || year, 10);
+      out.push({
+        id,
+        name: setName,
+        release_name: releaseName,
+        year: relYear,
+        card_count: Number(s.cardCount ?? s.card_count ?? 0) || 0,
+        display_name: formatCardsightSetName({ year: relYear, releaseName, setName }),
+      });
+    };
+
+    // 1. Search releases matching q and pull their sets (most users type a
+    // release name like "2024 Topps Series 1" or "2019 Topps").
+    const relQs = new URLSearchParams({ q, type: 'release', take: '6' });
+    if (seg) relQs.set('segment', seg);
+    if (year && /^\d{4}$/.test(year)) relQs.set('year', year);
+    const relResp = await fetchImpl(`${baseUrl}/v1/catalog/search?${relQs.toString()}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (relResp.ok) {
+      const relData = await relResp.json();
+      const relResults = Array.isArray(relData?.results) ? relData.results : [];
+      for (const rel of relResults.slice(0, 3)) {
+        const relId = cleanText(rel?.id, 80);
+        if (!relId) continue;
+        const setsResp = await fetchImpl(`${baseUrl}/v1/catalog/sets?releaseId=${encodeURIComponent(relId)}&take=30`, {
+          headers: { 'X-API-Key': apiKey },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (setsResp.ok) {
+          const setsData = await setsResp.json();
+          for (const s of (setsData?.sets || [])) pushSet(s);
+        }
+      }
+    }
+
+    // 2. Also search sets directly (for insert/subset names like "Topps Chrome Refractor").
+    const setQs = new URLSearchParams({ q, type: 'set', take: '20' });
+    if (seg) setQs.set('segment', seg);
+    if (year && /^\d{4}$/.test(year)) setQs.set('year', year);
+    const setResp = await fetchImpl(`${baseUrl}/v1/catalog/search?${setQs.toString()}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (setResp.ok) {
+      const setData = await setResp.json();
+      for (const s of (setData?.results || [])) pushSet(s);
+    }
+
+    // Put Base Set / larger sets near the top for convenience.
+    out.sort((a, b) => (b.card_count || 0) - (a.card_count || 0) || a.display_name.localeCompare(b.display_name));
+    res.json({ sets: out.slice(0, 40) });
+  } catch (err) {
+    console.error('CardSight set search failed:', err.message);
+    res.status(502).json({ error: 'Could not search CardSight sets right now.' });
+  }
+});
+
+// Import an entire set checklist directly from CardSight into card_cache + sets
+// so it appears immediately in Browse (Set Completion) with owned/missing tracking.
+router.post('/sets/import-cardsight', async (req, res) => {
+  const apiKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
+  if (!apiKey) {
+    return res.status(503).json({ error: 'CARDSIGHT_API_KEY is not configured on the server.' });
+  }
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const csSetId = cleanText(req.body?.cardsight_set_id, 80);
+  if (!UUID_RE.test(csSetId)) {
+    return res.status(400).json({ error: 'A valid CardSight set ID is required.' });
+  }
+  const sportRaw = cleanText(req.body?.sport, 40);
+  const sport = VALID_SPORTS.find(s => s.toLowerCase() === sportRaw.toLowerCase()) || 'Baseball';
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+
+  try {
+    const cards = [];
+    const PAGE = 100;
+    const MAX_PAGES = 15; // up to 1,500 cards per set
+    let skip = 0;
+    let totalCount = null;
+
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const resp = await fetchImpl(
+        `${baseUrl}/v1/catalog/sets/${encodeURIComponent(csSetId)}/cards?take=${PAGE}&skip=${skip}`,
+        {
+          headers: { 'X-API-Key': apiKey },
+          signal: AbortSignal.timeout(20000),
+        }
+      );
+      if (!resp.ok) {
+        const detail = await resp.text().catch(() => `HTTP ${resp.status}`);
+        return res.status(resp.status === 429 ? 429 : 502).json({
+          error: `CardSight set fetch failed (${cleanText(detail, 140)})`,
+        });
+      }
+      const data = await resp.json();
+      const batch = Array.isArray(data?.cards) ? data.cards : [];
+      if (totalCount == null && Number.isFinite(Number(data?.total_count))) {
+        totalCount = Number(data.total_count);
+      }
+      cards.push(...batch);
+      if (batch.length < PAGE || (totalCount != null && cards.length >= totalCount)) break;
+      skip += PAGE;
+    }
+
+    if (!cards.length) {
+      return res.status(404).json({ error: 'CardSight returned no cards for this set.' });
+    }
+
+    const first = cards[0];
+    const year = cleanText(req.body?.year || first.releaseYear || '', 10).replace(/[^0-9-]/g, '');
+    const setName = cleanText(req.body?.set_name, 140)
+      || formatCardsightSetName({ year, releaseName: first.releaseName, setName: first.setName });
+    const setId = `sports-${slugify(setName)}`;
+
+    const imported = await db.withTransaction(async () => {
+      let count = 0;
+      for (let i = 0; i < cards.length; i += 1) {
+        const c = cards[i];
+        const player = cleanText(c.name, 120);
+        if (!player) continue;
+        const number = cleanText(c.number || '', 40).replace(/^#/, '');
+        const numSlug = slugify(number || `row-${i + 1}`);
+        const cardId = `${setId}-${numSlug}`;
+        const attrs = Array.isArray(c.attributes) ? c.attributes.map(a => cleanText(a, 40)).filter(Boolean) : [];
+        const csCardId = UUID_RE.test(cleanText(c.id, 80)) ? cleanText(c.id, 80) : '';
+        const imageUrl = csCardId ? `/api/card-art/cardsight/${encodeURIComponent(csCardId)}.jpg` : '';
+
+        await db.run(
+          `INSERT INTO card_cache (
+             id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
+             image_url, price_trend, price_currency, game, language
+           ) VALUES (?, ?, ?, ?, ?, 'Base', ?, ?, ?, ?, 0, 'USD', 'sports', 'English')
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             supertype = excluded.supertype,
+             subtypes = excluded.subtypes,
+             types = excluded.types,
+             set_name = excluded.set_name,
+             number = excluded.number,
+             image_url = COALESCE(NULLIF(card_cache.image_url, ''), excluded.image_url)`,
+          [
+            cardId, player, sport, JSON.stringify(attrs), JSON.stringify([sport]),
+            setId, setName, number, imageUrl,
+          ]
+        );
+        count += 1;
+      }
+      await upsertSportsSet({ setId, setName, sport, year });
+      return count;
+    });
+
+    res.status(201).json({
+      set_id: setId,
+      set_name: setName,
+      imported,
+      total: totalCount ?? imported,
+    });
+  } catch (err) {
+    console.error('CardSight set import failed:', err.message);
+    res.status(502).json({ error: 'Failed to import set from CardSight.' });
+  }
+});
+
 module.exports = router;
