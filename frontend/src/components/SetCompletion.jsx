@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useCallback, useRef } from 'react';
-import { Search, RefreshCw, ShoppingCart, Plus } from 'lucide-react';
+import { Search, RefreshCw, ShoppingCart, Plus, Trash2 } from 'lucide-react';
 import CardImage from './CardImage';
 import CardImageZoom from './CardImageZoom';
 import CardZoomControl from './CardZoomControl';
@@ -61,6 +61,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const [selected, setSelected] = useState(() => new Set());
   const [addingIds, setAddingIds] = useState(() => new Set());
   const [bulkAdding, setBulkAdding] = useState(false);
+  const [bulkRemoving, setBulkRemoving] = useState(false);
   const [bulkPrinting, setBulkPrinting] = useState('Normal');
   const [bulkQty, setBulkQty] = useState(1);
   const seq = useRef(0);
@@ -298,6 +299,36 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
       showToast && showToast(err.message || t('sets.errAdd'));
     } finally {
       setBulkAdding(false);
+    }
+  };
+
+  const selectedOwnedCount = data
+    ? data.cards.filter(c => selected.has(c.id) && c.owned > 0).length
+    : 0;
+
+  const bulkRemoveSelected = async () => {
+    const ownedIds = data
+      ? data.cards.filter(c => selected.has(c.id) && c.owned > 0).map(c => c.id)
+      : [];
+    if (!ownedIds.length || bulkRemoving) return;
+    setBulkRemoving(true);
+    try {
+      const res = await fetch('/api/collection/bulk-remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ card_ids: ownedIds }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || t('sets.errRemove'));
+      const removedCount = Number(body.removed ?? ownedIds.length) || 0;
+      showToast && showToast(t('sets.removedMany', { count: removedCount }));
+      exitSelect();
+      onAddSuccess && onAddSuccess();
+      if (target) load(target);
+    } catch (err) {
+      showToast && showToast(err.message || t('sets.errRemove'));
+    } finally {
+      setBulkRemoving(false);
     }
   };
 
@@ -583,12 +614,22 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={selected.size === 0 || bulkAdding}
+                disabled={selected.size === 0 || bulkAdding || bulkRemoving}
                 onClick={bulkAddSelected}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.72rem', padding: '0.3rem 0.65rem' }}
               >
                 <Plus size={13} />
                 {t(bulkAdding ? 'sets.addingSelected' : 'sets.addSelected')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={selectedOwnedCount === 0 || bulkRemoving || bulkAdding}
+                onClick={bulkRemoveSelected}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.72rem', padding: '0.3rem 0.65rem', color: selectedOwnedCount > 0 ? '#f87171' : undefined }}
+              >
+                <Trash2 size={13} />
+                {t(bulkRemoving ? 'sets.removingSelected' : 'sets.removeSelected')}
               </button>
               <AddSelectedToWishlist cardIds={() => [...selected]} showToast={showToast} disabled={selected.size === 0}
                 onDone={exitSelect} style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }} />

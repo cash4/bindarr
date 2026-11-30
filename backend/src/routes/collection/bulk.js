@@ -395,8 +395,46 @@ async function bulkAction(req, res) {
   }
 }
 
+// Remove every owned collection copy of the given card_ids for the current user
+// (used by Browse's Select -> Remove from collection). Moves entries to Trash
+// via trashEntries so deck/container references stay consistent and removals
+// remain recoverable.
+async function bulkRemoveByCardIds(req, res) {
+  const { card_ids = [] } = req.body || {};
+  if (!Array.isArray(card_ids) || card_ids.length === 0) {
+    return res.status(400).json({ error: 'card_ids is required' });
+  }
+  const uniqueIds = [...new Set(card_ids.map(id => String(id || '').trim()).filter(Boolean))];
+  if (!uniqueIds.length) return res.status(400).json({ error: 'No valid card_ids' });
+
+  try {
+    const entryIds = [];
+    for (const part of chunks(uniqueIds)) {
+      const rows = await db.all(
+        `SELECT id FROM collection
+          WHERE user_id = ? AND list_type = 'collection' AND card_id IN (${holes(part)})`,
+        [req.user.id, ...part]
+      );
+      for (const r of rows) entryIds.push(r.id);
+    }
+    if (!entryIds.length) {
+      return res.json({ message: 'No matching copies in collection', removed: 0, trash_batch: null });
+    }
+    const { batchId, trashed } = await trashEntries(entryIds, req.user.id);
+    return res.json({
+      message: `Removed ${trashed} card(s) from collection`,
+      removed: trashed,
+      trash_batch: batchId,
+    });
+  } catch (error) {
+    console.error('Bulk remove by card_ids failed:', error);
+    return res.status(500).json({ error: 'Failed to remove cards from collection' });
+  }
+}
+
 function register(router) {
   router.post('/collection/bulk', bulkAction);
+  router.post('/collection/bulk-remove', bulkRemoveByCardIds);
 }
 
 module.exports = { register };
