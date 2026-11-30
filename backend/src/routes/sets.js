@@ -95,7 +95,7 @@ router.get('/', async (req, res) => {
     const where = game ? `WHERE game = ?` : '';
     const params = game ? [game] : [];
     const sets = await db.all(`
-      SELECT id, name, series, printed_total, total, release_date, ptcgo_code, symbol_url, logo_url, game
+      SELECT id, name, series, printed_total, total, release_date, ptcgo_code, symbol_url, logo_url, game, default_finish
       FROM sets
       ${where}
       ORDER BY release_date ASC
@@ -122,6 +122,26 @@ router.get('/', async (req, res) => {
   } catch (error) {
     console.error('Error fetching sets:', error);
     res.status(500).json({ error: 'Failed to retrieve sets' });
+  }
+});
+
+// Set or clear a set's default base finish (e.g. 'Chrome' for Topps Chrome /
+// Finest, 'Prizm' for Panini Prizm, 'Holofoil' for all-foil sets).
+router.patch('/:id/default-finish', async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const finish = String(req.body?.default_finish ?? '').trim();
+  if (!id) return res.status(400).json({ error: 'Set id is required.' });
+  if (finish.length > 60) return res.status(400).json({ error: 'Finish name must be at most 60 characters.' });
+  try {
+    const result = await db.run(
+      `UPDATE sets SET default_finish = ? WHERE LOWER(id) = LOWER(?) OR LOWER(id) = LOWER(?)`,
+      [finish, id, `mtg-${id}`]
+    );
+    if (!result.changes) return res.status(404).json({ error: 'Set not found.' });
+    res.json({ id, default_finish: finish });
+  } catch (error) {
+    console.error('Error updating set default finish:', error.message);
+    res.status(500).json({ error: 'Failed to update set default finish' });
   }
 });
 

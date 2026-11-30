@@ -350,6 +350,8 @@
   "sets.removeOne": "Remove 1 from collection",
   "sets.removedOne": "Removed 1× {name} from collection.",
   "sets.addFinishShort": "+ Finish",
+  "sets.baseFinishLabel": "Base finish",
+  "sets.baseFinishUpdated": "Set base finish updated to {finish}.",
   "sets.selectMissing": "Select missing",
   "wishlist.defaultName": "Wishlist",
   "wishlist.defaultBadge": "Your default wishlist",

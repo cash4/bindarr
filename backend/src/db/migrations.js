@@ -1039,6 +1039,7 @@ async function initDb() {
   // (Chrome, Refractor, Etched Foil, Gold /50, ...) can be stored cleanly.
   await run(schema.custom_finishes);
   await addColumns('card_cache', { parallels_json: `TEXT DEFAULT ''` });
+  await addColumns('sets', { default_finish: `TEXT DEFAULT ''` });
   await relaxCollectionPrintingConstraint();
 
   // Last: this release has now brought the file up to date. Not written when a

@@ -120,30 +120,31 @@ export function purchaseList(cards, { variants = false, setCode = null } = {}) {
 
 // Expand filtered cards into display items for Browse.
 // When `splitByFinish` is off, each card is one display item.
-// When `splitByFinish` is on, every card always shows its Base/Normal entry,
-// and any owned non-base finish (e.g. Holofoil, Reverse Holofoil, Chrome,
-// Refractor, custom finish) gets its own separate tile/row right after it so
-// the grid never explodes with hundreds of unowned parallels.
-export function expandDisplayRows(cards, { splitByFinish = false } = {}) {
+// When `splitByFinish` is on, every card always shows its base entry (Normal,
+// or `baseFinish` when the set's base cards are e.g. Chrome/Prizm/Holofoil),
+// and any owned non-base finish gets its own separate tile/row right after it.
+export function expandDisplayRows(cards, { splitByFinish = false, baseFinish = 'Normal' } = {}) {
+  const baseKey = String(baseFinish || 'Normal').trim() || 'Normal';
+  const baseLower = baseKey.toLowerCase();
   const out = [];
   for (const card of (cards || [])) {
     if (!splitByFinish) {
-      out.push({ key: card.id, card, finish: null, owned: card.owned || 0 });
+      out.push({ key: card.id, card, finish: baseKey !== 'Normal' ? baseKey : null, owned: card.owned || 0, isBase: true });
       continue;
     }
     const ownedMap = card.owned_printings || {};
-    const normalOwned = Number(ownedMap.Normal || 0);
-    // Base/Normal row is always shown.
+    const baseOwned = Number(ownedMap[baseKey] || 0);
+    // Base row is always shown.
     out.push({
-      key: `${card.id}::Normal`,
+      key: `${card.id}::${baseKey}`,
       card,
-      finish: 'Normal',
-      owned: normalOwned,
+      finish: baseKey,
+      owned: baseOwned,
       isBase: true,
     });
     // Every owned non-base finish gets its own tile/row.
     const extraFinishes = [];
-    const seen = new Set(['normal']);
+    const seen = new Set([baseLower]);
     for (const v of (card.variants || [])) {
       const p = v?.printing;
       if (!p || seen.has(p.toLowerCase())) continue;

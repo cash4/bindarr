@@ -50,7 +50,7 @@ function dominantLanguage(rows) {
 async function setRow(game, setId) {
   const id = game === 'mtg' ? `mtg-${setId}` : setId;
   return db.get(
-    `SELECT id, name, series, printed_total, total, release_date, symbol_url, logo_url
+    `SELECT id, name, series, printed_total, total, release_date, symbol_url, logo_url, default_finish
        FROM sets WHERE game = ? AND (LOWER(id) = LOWER(?) OR LOWER(ptcgo_code) = LOWER(?))
       ORDER BY (LOWER(id) = LOWER(?)) DESC LIMIT 1`,
     [game, id, setId, id]

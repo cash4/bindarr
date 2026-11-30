@@ -838,6 +838,13 @@ router.post('/cards', async (req, res) => {
 
 // Upsert a sports set into the `sets` table so Browse (Set Completion) lists it
 // with an accurate total card count.
+function inferSportsDefaultFinish(setName) {
+  const s = String(setName || '');
+  if (/\b(chrome|finest|sapphire)\b/i.test(s)) return 'Chrome';
+  if (/\b(prizm|optic|select|mosaic)\b/i.test(s)) return 'Prizm';
+  return '';
+}
+
 async function upsertSportsSet({ setId, setName, sport, year }) {
   const countRow = await db.get(
     `SELECT COUNT(*) AS n FROM card_cache WHERE game = 'sports' AND LOWER(set_id) = LOWER(?)`,
@@ -845,16 +852,18 @@ async function upsertSportsSet({ setId, setName, sport, year }) {
   );
   const total = countRow ? countRow.n : 0;
   const releaseDate = year && /^\d{4}/.test(year) ? `${year.slice(0, 4)}-01-01` : '';
+  const defaultFinish = inferSportsDefaultFinish(setName);
   await db.run(
-    `INSERT INTO sets (id, name, series, printed_total, total, release_date, game)
-     VALUES (?, ?, ?, ?, ?, ?, 'sports')
+    `INSERT INTO sets (id, name, series, printed_total, total, release_date, game, default_finish)
+     VALUES (?, ?, ?, ?, ?, ?, 'sports', ?)
      ON CONFLICT(id) DO UPDATE SET
        name = COALESCE(NULLIF(excluded.name, ''), sets.name),
        series = COALESCE(NULLIF(excluded.series, ''), sets.series),
        printed_total = excluded.printed_total,
        total = excluded.total,
-       release_date = COALESCE(NULLIF(excluded.release_date, ''), sets.release_date)`,
-    [setId, setName, sport || 'Sports', total, total, releaseDate]
+       release_date = COALESCE(NULLIF(excluded.release_date, ''), sets.release_date),
+       default_finish = COALESCE(NULLIF(sets.default_finish, ''), excluded.default_finish)`,
+    [setId, setName, sport || 'Sports', total, total, releaseDate, defaultFinish]
   );
 }
 

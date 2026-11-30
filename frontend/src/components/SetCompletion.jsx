@@ -261,7 +261,8 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         sort: sortBy,
       })
     : [];
-  const displayRows = expandDisplayRows(shown, { splitByFinish: variantView });
+  const baseFinish = String((data && data.set && data.set.default_finish) || '').trim() || 'Normal';
+  const displayRows = expandDisplayRows(shown, { splitByFinish: variantView, baseFinish });
   const parts = summary ? valueParts(summary.missing_value) : [];
   // One figure in the display currency when every part converts, labelled as
   // converted; otherwise the per-currency parts side by side, never summed.
@@ -282,9 +283,11 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     // If a Pokémon card only exists in one printing (e.g. Holo-only EX/SIR),
     // file it under that printing instead of 'Normal'.
     const chosenPrinting = printingOverride || (
-      Array.isArray(card.variants) && card.variants.length === 1
-        ? card.variants[0].printing
-        : 'Normal'
+      baseFinish !== 'Normal'
+        ? baseFinish
+        : (Array.isArray(card.variants) && card.variants.length === 1
+          ? card.variants[0].printing
+          : 'Normal')
     );
     const qty = Math.max(1, Math.min(99, parseInt(qtyOverride, 10) || 1));
     setAddingIds(prev => new Set(prev).add(card.id));
@@ -370,6 +373,24 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         next.delete(card.id);
         return next;
       });
+    }
+  };
+
+  const updateSetBaseFinish = async (nextFinish) => {
+    if (!data?.set?.id) return;
+    const stored = nextFinish === 'Normal' ? '' : nextFinish;
+    try {
+      const res = await fetch(`/api/sets/${encodeURIComponent(data.set.id)}/default-finish`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ default_finish: stored }),
+      });
+      if (!res.ok) return;
+      setData(prev => (prev ? { ...prev, set: { ...prev.set, default_finish: stored } } : prev));
+      setBulkPrinting(nextFinish);
+      showToast && showToast(t('sets.baseFinishUpdated', { finish: printingLabel(t, nextFinish, data.game) }));
+    } catch {
+      // Ignore network errors.
     }
   };
 
@@ -661,10 +682,29 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   {setCodeShown}{data.set.release_date ? ` · ${String(data.set.release_date).replace(/\//g, '-')}` : ''}
                 </div>
               </div>
-              <button type="button" className="btn btn-secondary btn-icon-only" onClick={handleRefreshSet} disabled={loading || refreshingPrices}
-                title={t('sets.refresh')} aria-label={t('sets.refresh')} style={{ width: '34px', height: '34px' }}>
-                <RefreshCw size={15} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.74rem', color: 'var(--text-secondary)', margin: 0 }}>
+                  <span>{t('sets.baseFinishLabel')}:</span>
+                  <select
+                    className="select-control"
+                    aria-label={t('sets.baseFinishLabel')}
+                    value={baseFinish}
+                    onChange={(e) => updateSetBaseFinish(e.target.value)}
+                    style={{ fontSize: '0.74rem', height: '32px', padding: '0 0.5rem', width: 'auto' }}
+                  >
+                    {(baseFinish && !gamePrintings.some(p => p.value === baseFinish)
+                      ? [...gamePrintings, { value: baseFinish, label: baseFinish }]
+                      : gamePrintings
+                    ).map(p => (
+                      <option key={p.value} value={p.value}>{printingLabel(t, p.value, data.game)}</option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" className="btn btn-secondary btn-icon-only" onClick={handleRefreshSet} disabled={loading || refreshingPrices}
+                  title={t('sets.refresh')} aria-label={t('sets.refresh')} style={{ width: '34px', height: '34px' }}>
+                  <RefreshCw size={15} />
+                </button>
+              </div>
             </div>
 
             <div>
@@ -1049,12 +1089,13 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
           ) : (
             <div className="card-grid">
               {displayRows.map(row => {
-                const { card, finish, owned } = row;
-                const isSplitExtra = variantView && finish && finish !== 'Normal';
+                const { card, finish, owned, isBase } = row;
+                const isSplitExtra = variantView && !isBase && finish;
                 const done = isSplitExtra ? owned > 0 : isComplete(card, variantView);
                 const have = owned > 0;
                 const isSelected = selectMode && selected.has(card.id);
-                const foilClass = isSplitExtra ? getFoilOverlayClass(finish, data.game) : null;
+                const activeFinish = finish || (baseFinish !== 'Normal' ? baseFinish : null);
+                const foilClass = have && activeFinish && activeFinish !== 'Normal' ? getFoilOverlayClass(activeFinish, data.game) : null;
                 const finishBadge = isSplitExtra ? getPrintingBadgeLabel(finish, t, data.game) : '';
                 const activate = () => (selectMode ? toggleSelected(card.id) : setZoom(card));
                 return (
@@ -1098,7 +1139,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                               className="wish-heart wish-heart-bottom"
                               style={{ right: 'auto', left: '40px', color: '#f87171' }}
                               disabled={addingIds.has(card.id)}
-                              onClick={(e) => quickRemoveCard(card, e, isSplitExtra ? finish : (variantView ? 'Normal' : null))}
+                              onClick={(e) => quickRemoveCard(card, e, isSplitExtra ? finish : (variantView ? baseFinish : (baseFinish !== 'Normal' ? baseFinish : null)))}
                               onKeyDown={(e) => e.stopPropagation()}
                               onPointerDown={(e) => e.stopPropagation()}
                               aria-label={t('sets.removeOne')}
