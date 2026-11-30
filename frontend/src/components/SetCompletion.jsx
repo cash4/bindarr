@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useCallback, useRef } from 'react';
-import { Search, RefreshCw, ShoppingCart, Plus, Trash2, X, Heart, LayoutGrid, List } from 'lucide-react';
+import { Search, RefreshCw, ShoppingCart, Plus, Minus, Trash2, X, Heart, LayoutGrid, List } from 'lucide-react';
 import CardImage from './CardImage';
 import CardImageZoom from './CardImageZoom';
 import CardZoomControl from './CardZoomControl';
@@ -329,6 +329,41 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
       if (target) load(target);
     } catch (err) {
       showToast && showToast(err.message || t('sets.errAdd'));
+    } finally {
+      setAddingIds(prev => {
+        const next = new Set(prev);
+        next.delete(card.id);
+        return next;
+      });
+    }
+  };
+
+  const quickRemoveCard = async (card, e, printingOverride = null) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (!card?.id || addingIds.has(card.id)) return;
+    setAddingIds(prev => new Set(prev).add(card.id));
+    try {
+      const res = await fetch('/api/collection/decrement', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          card_id: card.id,
+          printing: printingOverride || undefined,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || t('sets.errRemove'));
+      const name = displayName(card);
+      showToast && showToast(t('sets.removedOne', {
+        name: printingOverride ? `${name} (${printingLabel(t, printingOverride, card.game)})` : name,
+      }));
+      onAddSuccess && onAddSuccess();
+      if (target) load(target);
+    } catch (err) {
+      showToast && showToast(err.message || t('sets.errRemove'));
     } finally {
       setAddingIds(prev => {
         const next = new Set(prev);
@@ -992,6 +1027,19 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                           <Plus size={13} />
                           <span>{t('sets.quickAddBtn')}</span>
                         </button>
+                        {have && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={addingIds.has(card.id)}
+                            onClick={(e) => quickRemoveCard(card, e, finish || null)}
+                            title={t('sets.removeOne')}
+                            aria-label={t('sets.removeOne')}
+                            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '30px', height: '30px', padding: 0, color: '#f87171' }}
+                          >
+                            <Minus size={13} />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1044,6 +1092,21 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                           >
                             <Plus size={15} />
                           </button>
+                          {have && (
+                            <button
+                              type="button"
+                              className="wish-heart wish-heart-bottom"
+                              style={{ right: 'auto', left: '40px', color: '#f87171' }}
+                              disabled={addingIds.has(card.id)}
+                              onClick={(e) => quickRemoveCard(card, e, isSplitExtra ? finish : (variantView ? 'Normal' : null))}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              aria-label={t('sets.removeOne')}
+                              title={t('sets.removeOne')}
+                            >
+                              <Minus size={15} />
+                            </button>
+                          )}
                           {/* The one heart: on the Wishlist or not, and one tap to switch. */}
                           <WishlistHeart card={{ ...card, name: displayName(card) }} showToast={showToast} corner="bottom" />
                         </>

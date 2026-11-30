@@ -503,9 +503,41 @@ async function bulkRemoveByCardIds(req, res) {
   }
 }
 
+// Remove one copy of a card (optionally matching a specific finish/printing)
+// from Browse's quick "-" button. Uses trashEntries so removals are recoverable.
+async function decrementCard(req, res) {
+  const cardId = String(req.body?.card_id || '').trim();
+  const printing = req.body?.printing != null ? String(req.body.printing).trim() : '';
+  if (!cardId) return res.status(400).json({ error: 'card_id is required' });
+  try {
+    const row = printing
+      ? await db.get(
+          `SELECT id FROM collection
+            WHERE user_id = ? AND list_type = 'collection' AND card_id = ? AND printing = ?
+            ORDER BY id DESC LIMIT 1`,
+          [req.user.id, cardId, printing]
+        )
+      : await db.get(
+          `SELECT id FROM collection
+            WHERE user_id = ? AND list_type = 'collection' AND card_id = ?
+            ORDER BY id DESC LIMIT 1`,
+          [req.user.id, cardId]
+        );
+    if (!row) {
+      return res.status(404).json({ error: 'No matching copy in collection' });
+    }
+    const { batchId, trashed } = await trashEntries([row.id], req.user.id);
+    return res.json({ message: 'Removed 1 copy from collection', removed: trashed, trash_batch: batchId });
+  } catch (error) {
+    console.error('Decrement card failed:', error);
+    return res.status(500).json({ error: 'Failed to remove card from collection' });
+  }
+}
+
 function register(router) {
   router.post('/collection/bulk', bulkAction);
   router.post('/collection/bulk-remove', bulkRemoveByCardIds);
+  router.post('/collection/decrement', decrementCard);
 }
 
 module.exports = { register };

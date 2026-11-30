@@ -503,11 +503,33 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     return (setsList || []).filter(s => !s.game || s.game === singleSelectedGame).slice().reverse();
   }, [setsList, singleSelectedGame]);
 
+  const gameCounts = useMemo(() => {
+    const counts = { '': collection.length };
+    for (const item of collection) {
+      const g = item.game || 'pokemon';
+      counts[g] = (counts[g] || 0) + 1;
+    }
+    return counts;
+  }, [collection]);
+
+  const switchGameTab = (nextGame) => {
+    if (nextGame === gameFilter) return;
+    setGameFilter(nextGame);
+    // Clear game-scoped filters so switching from Pokémon to Sports never
+    // leaves a stale set/rarity/finish filter hiding the new game's cards.
+    setSetFilter([]);
+    setTypeFilter([]);
+    setSupertypeFilter([]);
+    setRarityFilter([]);
+    setCmcFilter([]);
+    setPrintingFilter([]);
+    setLanguageFilter([]);
+  };
+
   const activeFilterCount =
     [locationFilter, rarityFilter, conditionFilter, graderFilter, printingFilter,
     setFilter, typeFilter, supertypeFilter, cmcFilter, languageFilter]
       .filter(v => v.length > 0).length
-    + (gameFilter !== '' ? 1 : 0)
     + (minPriceFilter !== '' ? 1 : 0)
     + (maxPriceFilter !== '' ? 1 : 0)
     + (sealedLinkFilter.length > 0 ? 1 : 0)
@@ -722,6 +744,33 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
         </div>
       </div>
 
+      {/* Game Tabs: All (Total Collection) + one tab per enabled game */}
+      {showGamePicker() && (
+        <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: '0.85rem', overflowX: 'auto' }}>
+          <div className="sub-nav-tabs" style={{ margin: 0 }}>
+            <button
+              type="button"
+              className={`sub-nav-tab ${gameFilter === '' ? 'active' : ''}`}
+              style={{ padding: '0.35rem 0.85rem', fontSize: '0.76rem' }}
+              onClick={() => switchGameTab('')}
+            >
+              {t('collection.allGamesTab')}{collection.length > 0 ? ` (${collection.length})` : ''}
+            </button>
+            {gameOptions().map(g => (
+              <button
+                key={g.value}
+                type="button"
+                className={`sub-nav-tab ${gameFilter === g.value ? 'active' : ''}`}
+                style={{ padding: '0.35rem 0.85rem', fontSize: '0.76rem' }}
+                onClick={() => switchGameTab(g.value)}
+              >
+                {g.short}{gameCounts[g.value] ? ` (${gameCounts[g.value]})` : ''}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Filter Panel */}
       <div className="glass-panel" style={{ marginBottom: '1.5rem', padding: '1rem 1.25rem' }}>
         {/* Always-visible top bar: search + sort + filters toggle */}
@@ -776,16 +825,6 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--border-glass)' }}>
             {/* Selector filters grid */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.75rem' }}>
-              {/* Nothing to filter when only one game is shown. */}
-              {showGamePicker() && (
-                <Field label={t('collection.fGame')}>
-                  <select className="select-control" value={gameFilter} onChange={(e) => setGameFilter(e.target.value)}>
-                    <option value="">{t('collection.allGames')}</option>
-                    {gameOptions().map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
-                  </select>
-                </Field>
-              )}
-
               <Field label={t('collection.fLocation')}>
                 <MultiSelectDropdown
                   label={t('collection.fLocation')}
@@ -799,18 +838,20 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 />
               </Field>
 
-              <Field label={t('collection.fSealedLink')}>
-                <MultiSelectDropdown
-                  label={t('collection.fSealedLink')}
-                  allLabel={t('collection.allSealedLinks')}
-                  value={sealedLinkFilter}
-                  onChange={setSealedLinkFilter}
-                  options={[
-                    { value: '__unlinked', label: t('collection.notLinkedToSealed') },
-                    ...sealedUnitOptions,
-                  ]}
-                />
-              </Field>
+              {gameFilter !== 'sports' && (
+                <Field label={t('collection.fSealedLink')}>
+                  <MultiSelectDropdown
+                    label={t('collection.fSealedLink')}
+                    allLabel={t('collection.allSealedLinks')}
+                    value={sealedLinkFilter}
+                    onChange={setSealedLinkFilter}
+                    options={[
+                      { value: '__unlinked', label: t('collection.notLinkedToSealed') },
+                      ...sealedUnitOptions,
+                    ]}
+                  />
+                </Field>
+              )}
 
               <Field label={t('collection.fSet')}>
                 <MultiSelectDropdown
@@ -832,15 +873,17 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 />
               </Field>
 
-              <Field label={t('collection.fType')}>
-                <MultiSelectDropdown
-                  label={t('collection.fType')}
-                  allLabel={t('collection.allTypes')}
-                  value={typeFilter}
-                  onChange={setTypeFilter}
-                  options={uniqueTypes.map(t => ({value: t, label: t}))}
-                />
-              </Field>
+              {gameFilter !== 'sports' && (
+                <Field label={t('collection.fType')}>
+                  <MultiSelectDropdown
+                    label={t('collection.fType')}
+                    allLabel={t('collection.allTypes')}
+                    value={typeFilter}
+                    onChange={setTypeFilter}
+                    options={uniqueTypes.map(t => ({value: t, label: t}))}
+                  />
+                </Field>
+              )}
 
               <Field label={t('collection.fRarity')}>
                 <MultiSelectDropdown
@@ -900,15 +943,17 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 </Field>
               )}
 
-              <Field label={t('card.language')}>
-                <MultiSelectDropdown
-                  label={t('card.language')}
-                  allLabel={t('collection.allLanguages')}
-                  value={languageFilter}
-                  onChange={setLanguageFilter}
-                  options={uniqueLanguages.map(l => ({ value: l, label: l }))}
-                />
-              </Field>
+              {gameFilter !== 'sports' && uniqueLanguages.length > 0 && (
+                <Field label={t('card.language')}>
+                  <MultiSelectDropdown
+                    label={t('card.language')}
+                    allLabel={t('collection.allLanguages')}
+                    value={languageFilter}
+                    onChange={setLanguageFilter}
+                    options={uniqueLanguages.map(l => ({ value: l, label: l }))}
+                  />
+                </Field>
+              )}
 
               <Field label={t('collection.fMinPrice')}>
                 <input type="number" className="input-control" placeholder={t('collection.minPricePlaceholder')} value={minPriceFilter} onChange={(e) => setMinPriceFilter(e.target.value)} />
