@@ -720,7 +720,7 @@ function App() {
           />
         );
       case 'sets':
-        return <SetCompletion active={active} focusSet={focusSet} statsTrigger={statsTrigger} showToast={showToast} />;
+        return <SetCompletion active={active} focusSet={focusSet} statsTrigger={statsTrigger} onAddSuccess={triggerRefresh} showToast={showToast} />;
       case 'deckbuilder':
         return <DeckBuilder active={active} statsTrigger={statsTrigger} onUpdate={triggerRefresh} showToast={showToast} />;
       case 'lists':

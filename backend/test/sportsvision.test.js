@@ -427,6 +427,27 @@ async function main() {
           }),
         };
       }
+      if (url.endsWith('/v1/pricing/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: [
+              {
+                card_id: '44444444-5555-6666-7777-888888888888',
+                success: true,
+                data: {
+                  pricing: [
+                    { price: '12.50', listing_type: 'auction', is_sold: true },
+                    { price: '14.50', listing_type: 'auction', is_sold: true },
+                  ],
+                },
+              },
+              { card_id: csUuid, success: true, data: { pricing: [] } },
+            ],
+          }),
+        };
+      }
       throw new Error(`Unexpected CardSight set URL: ${url}`);
     });
     r = await fetch(`${base}/cardsight/sets?q=2019+Topps&sport=Baseball`);
@@ -443,8 +464,11 @@ async function main() {
     assert.strictEqual(r.status, 201);
     const csImp = await r.json();
     assert.strictEqual(csImp.imported, 2);
+    assert.strictEqual(csImp.priced, 1);
     const csListing = await setListing.getListing('sports', csImp.set_id, 'en');
     assert.strictEqual(csListing.ids.length, 2);
+    const acunaRow = await db.get(`SELECT price_trend FROM card_cache WHERE id = ?`, [`${csImp.set_id}-1`]);
+    assert.strictEqual(acunaRow.price_trend, 13.5);
 
     console.log('sportsvision.test.js: all assertions passed');
   } finally {

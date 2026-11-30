@@ -150,7 +150,10 @@ export default function SportsSetManager({ cardsightConfigured = false, refreshK
         sport: csSport,
         year: csSet.year || csYear.trim(),
       });
-      showToast && showToast(t('sports.csvImportedToast', { count: data.imported, set: data.set_name }));
+      const toastMsg = data.priced > 0
+        ? t('sports.csImportedPricedToast', { count: data.imported, priced: data.priced, set: data.set_name })
+        : t('sports.csvImportedToast', { count: data.imported, set: data.set_name });
+      showToast && showToast(toastMsg);
       await loadSets();
       onChanged && onChanged();
     } catch (err) {

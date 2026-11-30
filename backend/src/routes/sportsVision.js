@@ -1360,6 +1360,48 @@ router.post('/sets/import-cardsight', async (req, res) => {
       || formatCardsightSetName({ year, releaseName: first.releaseName, setName: first.setName });
     const setId = `sports-${slugify(setName)}`;
 
+    // Bulk-fetch raw base market prices via POST /v1/pricing/ (up to 100 UUIDs per request).
+    // Best-effort: if pricing fails or rate-limits, we still import every card with $0.
+    const priceByCsId = new Map();
+    const csIds = cards
+      .map(c => cleanText(c?.id, 80))
+      .filter(id => UUID_RE.test(id));
+    const PRICE_BATCH = 100;
+    for (let offset = 0; offset < csIds.length; offset += PRICE_BATCH) {
+      const batchIds = csIds.slice(offset, offset + PRICE_BATCH);
+      try {
+        const pResp = await fetchImpl(`${baseUrl}/v1/pricing/`, {
+          method: 'POST',
+          headers: {
+            'X-API-Key': apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            card_ids: batchIds,
+            parallel_id: null,
+            grade_id: null,
+            limit: 10,
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!pResp.ok) {
+          if (pResp.status === 429) break; // stop further batches if rate-limited
+          continue;
+        }
+        const pData = await pResp.json();
+        for (const item of (pData?.results || [])) {
+          if (!item?.success || !item?.card_id) continue;
+          const summary = summarizePricingRecords(item.data?.pricing || []);
+          if (summary.price != null && summary.price > 0) {
+            priceByCsId.set(item.card_id, summary.price);
+          }
+        }
+      } catch {
+        // Ignore transient pricing failures so the checklist import still succeeds.
+      }
+    }
+
+    let pricedCount = 0;
     const imported = await db.withTransaction(async () => {
       let count = 0;
       for (let i = 0; i < cards.length; i += 1) {
@@ -1372,12 +1414,14 @@ router.post('/sets/import-cardsight', async (req, res) => {
         const attrs = Array.isArray(c.attributes) ? c.attributes.map(a => cleanText(a, 40)).filter(Boolean) : [];
         const csCardId = UUID_RE.test(cleanText(c.id, 80)) ? cleanText(c.id, 80) : '';
         const imageUrl = csCardId ? `/api/card-art/cardsight/${encodeURIComponent(csCardId)}.jpg` : '';
+        const priceTrend = csCardId && priceByCsId.has(csCardId) ? priceByCsId.get(csCardId) : 0;
+        if (priceTrend > 0) pricedCount += 1;
 
         await db.run(
           `INSERT INTO card_cache (
              id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
              image_url, price_trend, price_currency, game, language
-           ) VALUES (?, ?, ?, ?, ?, 'Base', ?, ?, ?, ?, 0, 'USD', 'sports', 'English')
+           ) VALUES (?, ?, ?, ?, ?, 'Base', ?, ?, ?, ?, ?, 'USD', 'sports', 'English')
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              supertype = excluded.supertype,
@@ -1385,10 +1429,11 @@ router.post('/sets/import-cardsight', async (req, res) => {
              types = excluded.types,
              set_name = excluded.set_name,
              number = excluded.number,
-             image_url = COALESCE(NULLIF(card_cache.image_url, ''), excluded.image_url)`,
+             image_url = COALESCE(NULLIF(card_cache.image_url, ''), excluded.image_url),
+             price_trend = CASE WHEN excluded.price_trend > 0 THEN excluded.price_trend ELSE card_cache.price_trend END`,
           [
             cardId, player, sport, JSON.stringify(attrs), JSON.stringify([sport]),
-            setId, setName, number, imageUrl,
+            setId, setName, number, imageUrl, priceTrend,
           ]
         );
         count += 1;
@@ -1401,6 +1446,7 @@ router.post('/sets/import-cardsight', async (req, res) => {
       set_id: setId,
       set_name: setName,
       imported,
+      priced: pricedCount,
       total: totalCount ?? imported,
     });
   } catch (err) {

@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useCallback, useRef } from 'react';
-import { Search, RefreshCw, ShoppingCart } from 'lucide-react';
+import { Search, RefreshCw, ShoppingCart, Plus } from 'lucide-react';
 import CardImage from './CardImage';
 import CardImageZoom from './CardImageZoom';
 import CardZoomControl from './CardZoomControl';
@@ -14,7 +14,7 @@ import { priceText } from '../utils/formatPrice';
 import { useFx } from '../utils/useFx';
 import { totalPrices } from '../utils/convertPrice';
 import { GAMES, defaultGame, gameOptions, showGamePicker } from '../utils/games';
-import { getLanguagesForGame, displayName } from '../utils/languages';
+import { getLanguagesForGame, displayName, langName } from '../utils/languages';
 import { getPrintingBadgeLabel, getPrintingBadgeStyle } from '../utils/cardPrinting';
 import { printingLabel } from '../utils/cardOptions';
 import { filterCards, isComplete, purchaseList, valueParts } from '../utils/setCompletion';
@@ -38,7 +38,7 @@ const SET_PREFIX_RE = new RegExp(`^(?:${GAMES.map(g => g.setIdPrefix).filter(Boo
 //
 // `focusSet` ({ setId, game?, lang? }) is how the dashboard's set-progress list
 // opens a set here; a new object each time, so the same set can be reopened.
-function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
+function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, showToast }) {
   const { t } = useT();
   // Ownership is re-read when cards change elsewhere, but only once this tab is
   // shown: a hidden Browse tab does not refetch on every scan.
@@ -59,7 +59,10 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
   const [zoom, setZoom] = useState(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
+  const [addingIds, setAddingIds] = useState(() => new Set());
+  const [bulkAdding, setBulkAdding] = useState(false);
   const seq = useRef(0);
+  const setsKeyRef = useRef(`${game}/${lang}`);
 
   // A selection belongs to the set it was made in.
   const setKey = target ? `${target.game}/${target.set}/${target.lang}` : '';
@@ -118,16 +121,21 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
   }, [target, shownParam]);
 
   // The game's whole set list, for the picker. Per language for Pokémon: Japan
-  // has sets the West never sees.
+  // has sets the West never sees. Also refreshed on shownTrigger so newly
+  // imported Sports checklists appear immediately without a page reload.
   useEffect(() => {
     let cancelled = false;
-    setSets([]);
+    const key = `${game}/${lang}`;
+    if (setsKeyRef.current !== key) {
+      setsKeyRef.current = key;
+      setSets([]);
+    }
     fetch(`/api/sets?game=${game}&lang=${encodeURIComponent(lang)}`)
       .then(r => (r.ok ? r.json() : []))
       .then(rows => { if (!cancelled) setSets(Array.isArray(rows) ? rows.filter(s => !s.game || s.game === game) : []); })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [game, lang]);
+  }, [game, lang, shownTrigger]);
 
   // Sets the user owns cards from, most-collected first.
   useEffect(() => {
@@ -218,6 +226,93 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
   const missingTitle = missingTotal.converted
     ? `${t('fx.convertedTotal', { currency: missingTotal.currency, date: missingTotal.date })} · ${t('fx.subtotals', { list: parts.map(([cur, v]) => priceText(v, cur)).join(' · ') })}`
     : undefined;
+
+  const quickAddCard = async (card, e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!card?.id || addingIds.has(card.id)) return;
+    setAddingIds(prev => new Set(prev).add(card.id));
+    try {
+      const res = await fetch('/api/collection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          card_id: card.id,
+          quantity: 1,
+          condition: 'Near Mint',
+          printing: 'Normal',
+          language: langName((data && data.lang) || lang),
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || t('sets.errAdd'));
+      showToast && showToast(t('sets.addedOne', { name: displayName(card) }));
+      onAddSuccess && onAddSuccess();
+      if (target) load(target);
+    } catch (err) {
+      showToast && showToast(err.message || t('sets.errAdd'));
+    } finally {
+      setAddingIds(prev => {
+        const next = new Set(prev);
+        next.delete(card.id);
+        return next;
+      });
+    }
+  };
+
+  const bulkAddSelected = async () => {
+    const ids = [...selected];
+    if (!ids.length || bulkAdding) return;
+    setBulkAdding(true);
+    try {
+      const res = await fetch('/api/collection/bulk-add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          card_ids: ids,
+          quantity: 1,
+          condition: 'Near Mint',
+          printing: 'Normal',
+          language: langName((data && data.lang) || lang),
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || t('sets.errAdd'));
+      const addedCount = Number(body.added ?? ids.length) || ids.length;
+      showToast && showToast(t('sets.addedMany', { count: addedCount }));
+      exitSelect();
+      onAddSuccess && onAddSuccess();
+      if (target) load(target);
+    } catch (err) {
+      showToast && showToast(err.message || t('sets.errAdd'));
+    } finally {
+      setBulkAdding(false);
+    }
+  };
+
+  // For Sports, every set in `sets` was explicitly imported or scanned by the
+  // user (not a 1,000-set global catalog), so show all of them on the landing
+  // screen even when 0 cards are owned yet.
+  const landingSets = (() => {
+    if (game !== 'sports') return mySets.slice(0, 12);
+    const ownedById = new Map(mySets.map(s => [String(s.set_id).toLowerCase(), s]));
+    const merged = sets.map(s => {
+      const m = ownedById.get(String(s.id).toLowerCase());
+      return {
+        set_id: s.id,
+        set_name: s.name || m?.set_name || s.id,
+        owned: m ? m.owned : 0,
+        total: Number(s.total || 0) || null,
+        lang: m?.lang || 'en',
+      };
+    });
+    for (const m of mySets) {
+      if (!merged.some(x => String(x.set_id).toLowerCase() === String(m.set_id).toLowerCase())) {
+        merged.push({ ...m, total: null });
+      }
+    }
+    return merged.sort((a, b) => (b.owned - a.owned) || String(a.set_name).localeCompare(String(b.set_name))).slice(0, 24);
+  })();
 
   const buyMissing = () => {
     if (!data) return;
@@ -322,12 +417,15 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
       {!target && !loading && (
         <div className="glass-panel" style={{ textAlign: 'center', padding: '2.5rem 1.5rem', color: 'var(--text-secondary)' }}>
           <p style={{ margin: '0 auto 1rem', maxWidth: '440px' }}>{t('sets.landingHint')}</p>
-          {mySets.length > 0 ? (
+          {landingSets.length > 0 ? (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', justifyContent: 'center' }}>
-              {mySets.slice(0, 12).map(s => (
+              {landingSets.map(s => (
                 <button key={s.set_id} type="button" className="btn btn-secondary" onClick={() => pick({ id: s.set_id, lang: s.lang })}
                   style={{ fontSize: '0.78rem', padding: '0.4rem 0.8rem' }}>
-                  {s.set_name || s.set_id} <span style={{ color: 'var(--text-muted)' }}>· {s.owned}</span>
+                  {s.set_name || s.set_id}{' '}
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    · {s.total ? `${s.owned}/${s.total}` : s.owned}
+                  </span>
                 </button>
               ))}
             </div>
@@ -450,6 +548,16 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
               )}
             >
               <BarDivider />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={selected.size === 0 || bulkAdding}
+                onClick={bulkAddSelected}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.72rem', padding: '0.3rem 0.65rem' }}
+              >
+                <Plus size={13} />
+                {t(bulkAdding ? 'sets.addingSelected' : 'sets.addSelected')}
+              </button>
               <AddSelectedToWishlist cardIds={() => [...selected]} showToast={showToast} disabled={selected.size === 0}
                 onDone={exitSelect} style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }} />
               <AddToListSelect cardIds={() => [...selected]} game={data.game} showToast={showToast} disabled={selected.size === 0}
@@ -476,8 +584,23 @@ function SetCompletion({ active = true, focusSet, statsTrigger, showToast }) {
                       {selectMode ? (
                         <div aria-hidden="true" className={`select-check${isSelected ? ' on' : ''}`}>{isSelected ? '✓' : ''}</div>
                       ) : (
-                        // The one heart: on the Wishlist or not, and one tap to switch.
-                        <WishlistHeart card={{ ...card, name: displayName(card) }} showToast={showToast} corner="bottom" />
+                        <>
+                          <button
+                            type="button"
+                            className="wish-heart wish-heart-bottom"
+                            style={{ right: 'auto', left: '6px' }}
+                            disabled={addingIds.has(card.id)}
+                            onClick={(e) => quickAddCard(card, e)}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            aria-label={t('sets.addOne')}
+                            title={t('sets.addOne')}
+                          >
+                            <Plus size={15} />
+                          </button>
+                          {/* The one heart: on the Wishlist or not, and one tap to switch. */}
+                          <WishlistHeart card={{ ...card, name: displayName(card) }} showToast={showToast} corner="bottom" />
+                        </>
                       )}
                     </div>
                     <div className="tcg-card-info">
