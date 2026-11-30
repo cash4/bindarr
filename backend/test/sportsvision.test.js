@@ -437,13 +437,18 @@ async function main() {
                 card_id: '44444444-5555-6666-7777-888888888888',
                 success: true,
                 data: {
-                  pricing: [
-                    { price: '12.50', listing_type: 'auction', is_sold: true },
-                    { price: '14.50', listing_type: 'auction', is_sold: true },
-                  ],
+                  raw: {
+                    period_days: null,
+                    count: 2,
+                    records: [
+                      { price: '12.50', listing_type: 'auction', is_sold: true },
+                      { price: '14.50', listing_type: 'auction', is_sold: true },
+                    ],
+                  },
+                  graded: [],
                 },
               },
-              { card_id: csUuid, success: true, data: { pricing: [] } },
+              { card_id: csUuid, success: true, data: { raw: { period_days: null, count: 0, records: [] }, graded: [] } },
             ],
           }),
         };

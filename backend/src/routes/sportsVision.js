@@ -1391,7 +1391,8 @@ router.post('/sets/import-cardsight', async (req, res) => {
         const pData = await pResp.json();
         for (const item of (pData?.results || [])) {
           if (!item?.success || !item?.card_id) continue;
-          const summary = summarizePricingRecords(item.data?.pricing || []);
+          const rawRecords = Array.isArray(item.data?.raw?.records) ? item.data.raw.records : [];
+          const summary = summarizePricingRecords(rawRecords);
           if (summary.price != null && summary.price > 0) {
             priceByCsId.set(item.card_id, summary.price);
           }
