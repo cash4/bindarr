@@ -1220,6 +1220,30 @@ function formatCardsightSetName({ year, releaseName, setName }) {
   return parts.join(' ').slice(0, 140) || sub || rel || 'Sports Set';
 }
 
+// CardSight enforces a 4 requests/second rate limit. Pace multi-request calls
+// (set search, paginated checklist fetch, bulk pricing) to ~3.3 req/s and
+// transparently retry HTTP 429 responses after the server's backoff window.
+let lastCardsightReqAt = 0;
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+async function cardsightFetch(url, options, { maxRetries = 3 } = {}) {
+  const isMock = fetchImpl !== globalThis.fetch;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (!isMock) {
+      const waitMs = 300 - (Date.now() - lastCardsightReqAt);
+      if (waitMs > 0) await sleep(waitMs);
+      lastCardsightReqAt = Date.now();
+    }
+    const resp = await fetchImpl(url, options);
+    if (resp.status !== 429 || attempt === maxRetries) return resp;
+    const retryAfterSec = Number(resp.headers?.get?.('retry-after'));
+    const delayMs = isMock
+      ? 5
+      : (Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 + 150 : 1200 * (attempt + 1));
+    await sleep(delayMs);
+  }
+  return fetchImpl(url, options);
+}
+
 // Search CardSight's catalog for sets (and releases -> sets) to import as Browse checklists.
 router.get('/cardsight/sets', async (req, res) => {
   const apiKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
@@ -1260,7 +1284,7 @@ router.get('/cardsight/sets', async (req, res) => {
     const relQs = new URLSearchParams({ q, type: 'release', take: '6' });
     if (seg) relQs.set('segment', seg);
     if (year && /^\d{4}$/.test(year)) relQs.set('year', year);
-    const relResp = await fetchImpl(`${baseUrl}/v1/catalog/search?${relQs.toString()}`, {
+    const relResp = await cardsightFetch(`${baseUrl}/v1/catalog/search?${relQs.toString()}`, {
       headers: { 'X-API-Key': apiKey },
       signal: AbortSignal.timeout(15000),
     });
@@ -1270,7 +1294,7 @@ router.get('/cardsight/sets', async (req, res) => {
       for (const rel of relResults.slice(0, 3)) {
         const relId = cleanText(rel?.id, 80);
         if (!relId) continue;
-        const setsResp = await fetchImpl(`${baseUrl}/v1/catalog/sets?releaseId=${encodeURIComponent(relId)}&take=30`, {
+        const setsResp = await cardsightFetch(`${baseUrl}/v1/catalog/sets?releaseId=${encodeURIComponent(relId)}&take=30`, {
           headers: { 'X-API-Key': apiKey },
           signal: AbortSignal.timeout(15000),
         });
@@ -1285,7 +1309,7 @@ router.get('/cardsight/sets', async (req, res) => {
     const setQs = new URLSearchParams({ q, type: 'set', take: '20' });
     if (seg) setQs.set('segment', seg);
     if (year && /^\d{4}$/.test(year)) setQs.set('year', year);
-    const setResp = await fetchImpl(`${baseUrl}/v1/catalog/search?${setQs.toString()}`, {
+    const setResp = await cardsightFetch(`${baseUrl}/v1/catalog/search?${setQs.toString()}`, {
       headers: { 'X-API-Key': apiKey },
       signal: AbortSignal.timeout(15000),
     });
@@ -1327,7 +1351,7 @@ router.post('/sets/import-cardsight', async (req, res) => {
     let totalCount = null;
 
     for (let page = 0; page < MAX_PAGES; page += 1) {
-      const resp = await fetchImpl(
+      const resp = await cardsightFetch(
         `${baseUrl}/v1/catalog/sets/${encodeURIComponent(csSetId)}/cards?take=${PAGE}&skip=${skip}`,
         {
           headers: { 'X-API-Key': apiKey },
@@ -1370,7 +1394,7 @@ router.post('/sets/import-cardsight', async (req, res) => {
     for (let offset = 0; offset < csIds.length; offset += PRICE_BATCH) {
       const batchIds = csIds.slice(offset, offset + PRICE_BATCH);
       try {
-        const pResp = await fetchImpl(`${baseUrl}/v1/pricing/`, {
+        const pResp = await cardsightFetch(`${baseUrl}/v1/pricing/`, {
           method: 'POST',
           headers: {
             'X-API-Key': apiKey,
@@ -1385,7 +1409,7 @@ router.post('/sets/import-cardsight', async (req, res) => {
           signal: AbortSignal.timeout(20000),
         });
         if (!pResp.ok) {
-          if (pResp.status === 429) break; // stop further batches if rate-limited
+          if (pResp.status === 429) break; // stop further batches if still rate-limited after retries
           continue;
         }
         const pData = await pResp.json();
