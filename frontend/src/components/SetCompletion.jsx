@@ -16,7 +16,7 @@ import { totalPrices } from '../utils/convertPrice';
 import { GAMES, defaultGame, gameOptions, showGamePicker } from '../utils/games';
 import { getLanguagesForGame, displayName, langName } from '../utils/languages';
 import { getPrintingBadgeLabel, getPrintingBadgeStyle } from '../utils/cardPrinting';
-import { printingLabel } from '../utils/cardOptions';
+import { getPrintings, printingLabel } from '../utils/cardOptions';
 import { filterCards, isComplete, purchaseList, valueParts } from '../utils/setCompletion';
 import { buildMassEntry, massEntryPage } from '../utils/tcgMassEntryUrl';
 import { useTabParam, setTabParam } from '../utils/router';
@@ -61,6 +61,8 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const [selected, setSelected] = useState(() => new Set());
   const [addingIds, setAddingIds] = useState(() => new Set());
   const [bulkAdding, setBulkAdding] = useState(false);
+  const [bulkPrinting, setBulkPrinting] = useState('Normal');
+  const [bulkQty, setBulkQty] = useState(1);
   const seq = useRef(0);
   const setsKeyRef = useRef(`${game}/${lang}`);
 
@@ -231,6 +233,11 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     e.preventDefault();
     e.stopPropagation();
     if (!card?.id || addingIds.has(card.id)) return;
+    // If a Pokémon card only exists in one printing (e.g. Holo-only EX/SIR),
+    // file it under that printing instead of 'Normal'.
+    const defaultPrinting = Array.isArray(card.variants) && card.variants.length === 1
+      ? card.variants[0].printing
+      : 'Normal';
     setAddingIds(prev => new Set(prev).add(card.id));
     try {
       const res = await fetch('/api/collection', {
@@ -240,7 +247,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
           card_id: card.id,
           quantity: 1,
           condition: 'Near Mint',
-          printing: 'Normal',
+          printing: defaultPrinting,
           language: langName((data && data.lang) || lang),
         }),
       });
@@ -260,9 +267,13 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     }
   };
 
+  const gamePrintings = getPrintings((data && data.game) || game);
+  const effectiveBulkPrinting = gamePrintings.some(p => p.value === bulkPrinting) ? bulkPrinting : gamePrintings[0].value;
+
   const bulkAddSelected = async () => {
     const ids = [...selected];
     if (!ids.length || bulkAdding) return;
+    const qty = Math.max(1, Math.min(99, parseInt(bulkQty, 10) || 1));
     setBulkAdding(true);
     try {
       const res = await fetch('/api/collection/bulk-add', {
@@ -270,9 +281,9 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           card_ids: ids,
-          quantity: 1,
+          quantity: qty,
           condition: 'Near Mint',
-          printing: 'Normal',
+          printing: effectiveBulkPrinting,
           language: langName((data && data.lang) || lang),
         }),
       });
@@ -548,6 +559,27 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
               )}
             >
               <BarDivider />
+              <select
+                className="select-control"
+                aria-label={t('card.printing')}
+                value={effectiveBulkPrinting}
+                onChange={(e) => setBulkPrinting(e.target.value)}
+                style={{ fontSize: '0.72rem', padding: '0.28rem 0.45rem', width: 'auto' }}
+              >
+                {gamePrintings.map(p => (
+                  <option key={p.value} value={p.value}>{printingLabel(t, p.value, data.game)}</option>
+                ))}
+              </select>
+              <input
+                type="number"
+                className="input-control"
+                aria-label={t('card.quantity')}
+                min={1}
+                max={99}
+                value={bulkQty}
+                onChange={(e) => setBulkQty(Math.max(1, Math.min(99, parseInt(e.target.value, 10) || 1)))}
+                style={{ fontSize: '0.72rem', padding: '0.28rem 0.4rem', width: '54px', textAlign: 'center' }}
+              />
               <button
                 type="button"
                 className="btn btn-primary"
