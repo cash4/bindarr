@@ -2,6 +2,7 @@ import { useState, useEffect, lazy, Suspense, memo } from 'react';
 import { ShieldAlert, Share2, Clipboard, RefreshCw, KeyRound, Check, Database, Download, Upload, Eye, EyeOff, SlidersHorizontal, Info, Bug, Lightbulb, MessagesSquare, ScrollText, Layers, Languages, Smartphone, Server, PackageOpen } from 'lucide-react';
 import GithubIcon from './GithubIcon';
 import { GAMES, enabledGames, setGameEnabled, gameOptions, defaultGame, isGameEnabled, preconGames } from '../utils/games';
+import { useFinishes } from '../utils/useCustomFinishes';
 import RiotNotice from './RiotNotice';
 import { CURRENCIES, getCurrency, setCurrency } from '../utils/formatPrice';
 import { LOCALES, localeName, useT } from '../utils/i18n';
@@ -145,6 +146,9 @@ function Settings({ user, onUpdateUser, showToast, onLeaveDevice, onDataChanged 
   const [currency, setCurrencyState] = useState(() => getCurrency());
   const [defaultGameValue, setDefaultGameValue] = useState(() => defaultGame());
   const [shownGames, setShownGames] = useState(() => enabledGames());
+  const [finishGame, setFinishGame] = useState(() => defaultGame());
+  const [newFinishName, setNewFinishName] = useState('');
+  const { custom: customFinishesForGame, addFinish, removeFinish } = useFinishes(finishGame);
 
   const [versionInfo, setVersionInfo] = useState(null);
   const [showPrecons, setShowPrecons] = useState(false);
@@ -1197,6 +1201,89 @@ function Settings({ user, onUpdateUser, showToast, onLeaveDevice, onDataChanged 
             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.4rem' }}>
               {t(shownGames.length === 1 ? 'prefs.defaultGameHintSingle' : 'prefs.defaultGameHint')}
             </div>
+          </div>
+
+          {/* Custom finishes per game: add new finishes or delete typos */}
+          <div className="form-group" style={{ marginBottom: 0, paddingTop: '0.75rem', borderTop: '1px solid var(--border-glass)' }}>
+            <label htmlFor="settings-custom-finish-game">{t('prefs.customFinishes')}</label>
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+              <select
+                id="settings-custom-finish-game"
+                className="select-control"
+                value={finishGame}
+                onChange={(e) => setFinishGame(e.target.value)}
+                style={{ width: 'auto', minWidth: '140px' }}
+              >
+                {gameOptions().map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
+              </select>
+              <input
+                type="text"
+                className="input-control"
+                maxLength={60}
+                placeholder={t('printing.customPlaceholder')}
+                value={newFinishName}
+                onChange={(e) => setNewFinishName(e.target.value)}
+                onKeyDown={async (e) => {
+                  if (e.key === 'Enter' && newFinishName.trim()) {
+                    e.preventDefault();
+                    try {
+                      await addFinish(newFinishName.trim());
+                      setNewFinishName('');
+                      showToast(t('prefs.customFinishAdded'));
+                    } catch (err) {
+                      showToast(err.message || t('prefs.customFinishErr'));
+                    }
+                  }
+                }}
+                style={{ flex: '1 1 160px' }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!newFinishName.trim()}
+                onClick={async () => {
+                  try {
+                    await addFinish(newFinishName.trim());
+                    setNewFinishName('');
+                    showToast(t('prefs.customFinishAdded'));
+                  } catch (err) {
+                    showToast(err.message || t('prefs.customFinishErr'));
+                  }
+                }}
+                style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+              >
+                {t('sets.quickAddBtn')}
+              </button>
+            </div>
+            {customFinishesForGame.length > 0 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                {customFinishesForGame.map(f => (
+                  <span
+                    key={f.id}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+                      padding: '0.2rem 0.5rem', borderRadius: '999px', fontSize: '0.75rem',
+                      background: 'var(--bg-secondary)', border: '1px solid var(--border-glass)', color: 'var(--text-primary)',
+                    }}
+                  >
+                    <span>{f.name}</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await removeFinish(f.id);
+                        showToast(t('prefs.customFinishRemoved', { name: f.name }));
+                      }}
+                      aria-label={t('common.delete')}
+                      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#f87171', fontWeight: 800, lineHeight: 1 }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{t('prefs.customFinishesEmpty')}</div>
+            )}
           </div>
         </div>
 

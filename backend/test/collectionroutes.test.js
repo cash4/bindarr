@@ -42,6 +42,8 @@ const EXPECTED = [
   'POST /collection/restore-placement',
   'DELETE /collection/:id',
   'POST /collection/bulk',
+  'POST /collection/bulk-remove',
+  'POST /collection/decrement',
 ];
 assert.deepStrictEqual([...table].sort(), [...EXPECTED].sort(), `route table changed:\n${table.join('\n')}`);
 console.log('PASS: every route, method and limiter is where the single file had it');

@@ -8,6 +8,8 @@ import { useT } from '../utils/i18n';
 import { onActivateKey } from '../utils/a11y';
 import { nextCamera } from '../utils/cameraPick';
 import { sendJson } from '../utils/request';
+import { printingLabel } from '../utils/cardOptions';
+import { useFinishes } from '../utils/useCustomFinishes';
 import { useCameraStream } from './scanner/useCameraStream';
 import { useScanPipeline } from './scanner/useScanPipeline';
 import { useGuideGesture } from './scanner/useGuideGesture';
@@ -18,7 +20,6 @@ import { DetectOutline, AutoStatePill } from './scanner/LiveOverlays';
 
 const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
 const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
-const PRINTINGS = ['Normal', 'Holofoil', 'Reverse Holofoil', 'Foil', 'Etched Foil'];
 const GRADERS = ['Raw', 'PSA', 'BGS', 'CGC', 'SGC', 'TAG'];
 
 let nextItemId = 1;
@@ -28,6 +29,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const { t } = useT();
+  const { finishes: sportsFinishes } = useFinishes('sports');
 
   // Capture mode: 'single' (Front -> Flip -> Back) or 'stack' (All Fronts -> All Backs)
   const [captureMode, setCaptureMode] = useState('single');
@@ -315,7 +317,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               ...c,
               quantity: 1,
               condition: 'Near Mint',
-              printing: c.parallel && c.parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
+              printing: c.parallel && c.parallel.toLowerCase() !== 'base' ? c.parallel : 'Normal',
               market_value: c.market_value ?? null,
               grader: c.grader || 'Raw',
               grade: c.grade ?? null,
@@ -395,7 +397,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
       is_relic: !!c.is_relic,
       quantity: 1,
       condition: 'Near Mint',
-      printing: parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
+      printing: parallel.toLowerCase() !== 'base' ? parallel : 'Normal',
       purchase_price: '',
       market_value: c.market_value != null ? String(c.market_value) : '',
       grader: c.grader || 'Raw',
@@ -1139,7 +1141,10 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                         <div>
                           <label style={fieldLabelStyle}>{t('sports.printing')}</label>
                           <select className="select-control" value={reviewForm.printing} onChange={(e) => setReviewForm((f) => ({ ...f, printing: e.target.value }))}>
-                            {PRINTINGS.map((p) => <option key={p} value={p}>{p}</option>)}
+                            {(reviewForm.printing && !sportsFinishes.some(p => p.value === reviewForm.printing)
+                              ? [...sportsFinishes, { value: reviewForm.printing, label: reviewForm.printing }]
+                              : sportsFinishes
+                            ).map((p) => <option key={p.value} value={p.value}>{printingLabel(t, p.value, 'sports')}</option>)}
                           </select>
                         </div>
                         <div>

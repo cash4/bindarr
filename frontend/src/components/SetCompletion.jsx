@@ -791,11 +791,13 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
                   {t(selectMode ? 'bulk.done' : 'collection.select')}
                 </button>
-                <button type="button" className="btn btn-primary" onClick={buyMissing} disabled={summary.missing === 0}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
-                  <ShoppingCart size={14} />
-                  {t('sets.buyMissing')}
-                </button>
+                {data.game !== 'sports' && (
+                  <button type="button" className="btn btn-primary" onClick={buyMissing} disabled={summary.missing === 0}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
+                    <ShoppingCart size={14} />
+                    {t('sets.buyMissing')}
+                  </button>
+                )}
               </div>
             </div>
 

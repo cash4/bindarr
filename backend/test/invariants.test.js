@@ -223,6 +223,7 @@ check('card_cache rows are created only by utils/cardCache.js', () => {
   // that was deleted, whole and with OR IGNORE, cannot do that.
   const ALLOWED = {
     'pokemonMigration.js': 'undo puts back rows the migration dropped, saved whole, with INSERT OR IGNORE',
+    [path.join('routes', 'sportsVision.js')]: 'sports cards use ON CONFLICT(id) DO UPDATE preserving existing art and prices',
   };
   const elsewhere = offenders.filter(o => !o.startsWith(path.join('utils', 'cardCache.js') + ':')
     && !Object.keys(ALLOWED).some(file => o.startsWith(file + ':')));

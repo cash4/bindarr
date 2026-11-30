@@ -164,7 +164,7 @@ async function resolveDecklistDetailed(text, game) {
       `SELECT id, name, set_id, set_name, number, image_url, LOWER(name) AS name_key
          FROM card_cache
         WHERE game = ? AND LOWER(name) IN (${part.map(() => '?').join(', ')})
-        ORDER BY language = 'English' DESC, rowid`,
+        ORDER BY rowid`,
       [game, ...part]
     );
     for (const r of rows) if (!byName.has(r.name_key)) byName.set(r.name_key, r);

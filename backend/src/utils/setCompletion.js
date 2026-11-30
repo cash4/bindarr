@@ -165,8 +165,7 @@ function buildCompletion({ game, set, cards, owned, wanted = [] }) {
           const match = VARIANTS.find(v => v.printing === p);
           return { printing: p, price: match ? known(card[match.column]) : null };
         });
-      if (extra.length) hasVariantData = true;
-      variants = (listed.length || extra.length)
+      variants = listed.length
         ? [...listed, ...extra].map(v => ({ ...v, owned: own.printings[v.printing] || 0 }))
         : [];
     } else {

@@ -109,13 +109,13 @@ function testRules() {
   assert.deepStrictEqual(completion.knownVariants(
     { price_source: 'pokemontcgapi-cardmarket', price_normal: 0.1, price_reverse_holofoil: 0.3 }).map(v => v.printing),
   ['Normal', 'Reverse Holofoil']);
-  // Magic has no variant mode, and its set codes are not matched by name.
+  // Magic exposes Normal + Foil variants when foil pricing is present, and its set codes are not matched by name.
   const mtg = buildCompletion({
     game: 'mtg', set: { id: 'fdn', name: 'Foundations' },
     cards: [{ id: 'm', number: '1', price_trend: 2, price_normal: 2, price_holofoil: 5 }],
     owned: [{ set_id: 'pfdn', set_name: 'Foundations', number: '1', quantity: 1, printing: 'Normal' }],
   });
-  assert.deepStrictEqual(mtg.cards[0].variants, []);
+  assert.deepStrictEqual(mtg.cards[0].variants.map(v => v.printing), ['Normal', 'Holofoil']);
   assert.strictEqual(mtg.cards[0].owned, 0, 'a promo-set copy is not a copy of the main set card');
   console.log('PASS: counting rules');
 }
@@ -240,7 +240,7 @@ async function testMtg() {
   assert.deepStrictEqual(body.cards.map(c => [c.number, c.owned]), [['1', 1], ['2', 0], ['272', 0]],
     'a Japanese copy completes the English number; a token does not');
   assert.deepStrictEqual(body.cards.map(c => c.tcgplayer_product_id), [567801, 567802, 567803]);
-  assert.strictEqual(body.summary.variants, null, 'Magic has no variant mode');
+  assert.ok(body.summary.variants && body.summary.variants.total >= 3, 'Magic tracks Nonfoil/Foil variants when foil pricing exists');
   assert.deepStrictEqual(body.summary.cards,
     { total: 3, owned: 1, missing: 2, percent: 33.3, missing_value: { USD: 0.1 }, unpriced_missing: 1 });
   console.log('PASS: Magic listing via Scryfall');
