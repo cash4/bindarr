@@ -89,4 +89,18 @@ test('expandDisplayRows always shows base and splits owned non-base finishes', (
     split.map(r => [r.card.id, r.finish, r.owned]),
     [['c1', 'Normal', 1], ['c1', 'Chrome', 2], ['c2', 'Normal', 0]]
   );
+
+  // Holo-only card (no Normal variant): owning the Holo lights up its single row
+  // without leaving a phantom grayed-out Normal duplicate beside it.
+  const holoOnly = [
+    {
+      id: 'sir1', name: 'Pikachu ex', number: '238', owned: 1, price: 300,
+      owned_printings: { Holofoil: 1 },
+      variants: [{ printing: 'Holofoil', owned: 1, price: 300 }],
+    },
+  ];
+  assert.deepEqual(
+    expandDisplayRows(holoOnly, { splitByFinish: true }).map(r => [r.card.id, r.finish, r.owned]),
+    [['sir1', 'Holofoil', 1]]
+  );
 });

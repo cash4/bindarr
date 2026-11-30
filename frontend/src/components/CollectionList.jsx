@@ -744,32 +744,45 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
         </div>
       </div>
 
-      {/* Game Tabs: All (Total Collection) + one tab per enabled game */}
-      {showGamePicker() && (
-        <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: '0.85rem', overflowX: 'auto' }}>
-          <div className="sub-nav-tabs" style={{ margin: 0 }}>
-            <button
-              type="button"
-              className={`sub-nav-tab ${gameFilter === '' ? 'active' : ''}`}
-              style={{ padding: '0.35rem 0.85rem', fontSize: '0.76rem' }}
-              onClick={() => switchGameTab('')}
-            >
-              {t('collection.allGamesTab')}{collection.length > 0 ? ` (${collection.length})` : ''}
-            </button>
-            {gameOptions().map(g => (
+      {/* Game Tabs: All (Total Collection) + one tab per enabled game + Split by finish */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.85rem' }}>
+        {showGamePicker() && (
+          <div style={{ overflowX: 'auto' }}>
+            <div className="sub-nav-tabs" style={{ margin: 0 }}>
               <button
-                key={g.value}
                 type="button"
-                className={`sub-nav-tab ${gameFilter === g.value ? 'active' : ''}`}
+                className={`sub-nav-tab ${gameFilter === '' ? 'active' : ''}`}
                 style={{ padding: '0.35rem 0.85rem', fontSize: '0.76rem' }}
-                onClick={() => switchGameTab(g.value)}
+                onClick={() => switchGameTab('')}
               >
-                {g.short}{gameCounts[g.value] ? ` (${gameCounts[g.value]})` : ''}
+                {t('collection.allGamesTab')}{collection.length > 0 ? ` (${collection.length})` : ''}
               </button>
-            ))}
+              {gameOptions().map(g => (
+                <button
+                  key={g.value}
+                  type="button"
+                  className={`sub-nav-tab ${gameFilter === g.value ? 'active' : ''}`}
+                  style={{ padding: '0.35rem 0.85rem', fontSize: '0.76rem' }}
+                  onClick={() => switchGameTab(g.value)}
+                >
+                  {g.short}{gameCounts[g.value] ? ` (${gameCounts[g.value]})` : ''}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+        {stackCards && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: 'var(--text-primary)', cursor: 'pointer', margin: 0 }}>
+            <input
+              type="checkbox"
+              checked={stackByPrinting}
+              onChange={(e) => setStackByPrinting(e.target.checked)}
+              style={{ width: '15px', height: '15px', cursor: 'pointer', accentColor: 'var(--type-grass)' }}
+            />
+            <span>{t('sets.splitByFinish')}</span>
+          </label>
+        )}
+      </div>
 
       {/* Filter Panel */}
       <div className="glass-panel" style={{ marginBottom: '1.5rem', padding: '1rem 1.25rem' }}>

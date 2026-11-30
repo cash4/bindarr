@@ -124,28 +124,37 @@ export function purchaseList(cards, { variants = false, setCode = null } = {}) {
 // or `baseFinish` when the set's base cards are e.g. Chrome/Prizm/Holofoil),
 // and any owned non-base finish gets its own separate tile/row right after it.
 export function expandDisplayRows(cards, { splitByFinish = false, baseFinish = 'Normal' } = {}) {
-  const baseKey = String(baseFinish || 'Normal').trim() || 'Normal';
-  const baseLower = baseKey.toLowerCase();
+  const setBaseKey = String(baseFinish || 'Normal').trim() || 'Normal';
   const out = [];
   for (const card of (cards || [])) {
+    // For Holo-only cards (e.g. Pokémon EX / IR / SIR where `variants` has no
+    // 'Normal' entry), use that card's sole/first finish as its base row so
+    // owning it doesn't leave a phantom grayed-out Normal duplicate beside it.
+    const cardVariants = Array.isArray(card.variants) ? card.variants : [];
+    const hasNormalVariant = cardVariants.some(v => String(v?.printing || '').toLowerCase() === 'normal');
+    const cardBaseKey = (setBaseKey === 'Normal' && cardVariants.length > 0 && !hasNormalVariant)
+      ? cardVariants[0].printing
+      : setBaseKey;
+    const cardBaseLower = cardBaseKey.toLowerCase();
+
     if (!splitByFinish) {
-      out.push({ key: card.id, card, finish: baseKey !== 'Normal' ? baseKey : null, owned: card.owned || 0, isBase: true });
+      out.push({ key: card.id, card, finish: cardBaseKey !== 'Normal' ? cardBaseKey : null, owned: card.owned || 0, isBase: true });
       continue;
     }
     const ownedMap = card.owned_printings || {};
-    const baseOwned = Number(ownedMap[baseKey] || 0);
+    const baseOwned = Number(ownedMap[cardBaseKey] || 0);
     // Base row is always shown.
     out.push({
-      key: `${card.id}::${baseKey}`,
+      key: `${card.id}::${cardBaseKey}`,
       card,
-      finish: baseKey,
+      finish: cardBaseKey,
       owned: baseOwned,
       isBase: true,
     });
     // Every owned non-base finish gets its own tile/row.
     const extraFinishes = [];
-    const seen = new Set([baseLower]);
-    for (const v of (card.variants || [])) {
+    const seen = new Set([cardBaseLower]);
+    for (const v of cardVariants) {
       const p = v?.printing;
       if (!p || seen.has(p.toLowerCase())) continue;
       if (Number(v.owned || ownedMap[p] || 0) > 0) {

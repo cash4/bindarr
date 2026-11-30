@@ -2986,27 +2986,41 @@ button, input, select, textarea {
   background:
     /* specular glare that follows the pointer */
     radial-gradient(circle at var(--px) var(--py),
-      rgba(255, 255, 255, 0.55) 0%,
-      rgba(255, 255, 255, 0) 45%),
-    /* rainbow prism, panned by pointer position */
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.16) 28%,
+      rgba(255, 255, 255, 0) 52%),
+    /* vivid rainbow prism, panned by pointer position */
     linear-gradient(115deg,
-      rgba(255, 0, 128, 0.30) 0%,
-      rgba(128, 0, 255, 0.34) 20%,
-      rgba(0, 128, 255, 0.34) 40%,
-      rgba(0, 255, 170, 0.28) 58%,
-      rgba(255, 238, 0, 0.30) 78%,
-      rgba(255, 90, 0, 0.30) 100%
+      rgba(255, 0, 128, 0.44) 0%,
+      rgba(139, 0, 255, 0.48) 20%,
+      rgba(0, 160, 255, 0.48) 40%,
+      rgba(0, 255, 175, 0.42) 58%,
+      rgba(255, 238, 0, 0.46) 78%,
+      rgba(255, 90, 0, 0.44) 100%
     );
   background-size: 160% 160%, 220% 220%;
   background-position: var(--px) var(--py), calc(100% - var(--px)) var(--py);
   pointer-events: none;
   z-index: 5;
   mix-blend-mode: screen;
-  opacity: 0.65;
-  transition: opacity 0.3s ease, background-position 0.08s ease-out;
+  opacity: 0.78;
+  transition: opacity 0.25s ease, background-position 0.08s ease-out;
 }
 .holo-shine-overlay.foil-active,
-.foil-active .holo-shine-overlay { opacity: 0.95; }
+.foil-active .holo-shine-overlay { opacity: 1; }
+.holo-shine-overlay::before {
+  content: '';
+  position: absolute;
+  top: -20%; bottom: -20%;
+  width: 44%;
+  background: linear-gradient(90deg,
+    transparent,
+    rgba(255, 255, 255, 0.55),
+    rgba(255, 240, 160, 0.45),
+    rgba(165, 243, 252, 0.45),
+    transparent);
+  animation: foilSweep 3.8s ease-in-out infinite;
+}
 .holo-shine-overlay::after {
   content: '';
   position: absolute;
@@ -3014,8 +3028,8 @@ button, input, select, textarea {
   background: conic-gradient(from 0deg,
     #ff0080, #8b00ff, #0080ff, #00ffcc, #ffee00, #ff6a00, #ff0080);
   mix-blend-mode: color-dodge;
-  opacity: 0.36;
-  animation: holoDrift 5.5s linear infinite;
+  opacity: 0.46;
+  animation: holoDrift 5s linear infinite;
 }
 
 .chrome-shine-overlay {
@@ -3027,38 +3041,38 @@ button, input, select, textarea {
   border-radius: inherit;
   background:
     radial-gradient(circle at var(--px) var(--py),
-      rgba(255, 255, 255, 0.7) 0%,
-      rgba(220, 235, 255, 0.18) 38%,
-      rgba(255, 255, 255, 0) 62%),
+      rgba(255, 255, 255, 0.82) 0%,
+      rgba(220, 238, 255, 0.28) 38%,
+      rgba(255, 255, 255, 0) 64%),
     linear-gradient(125deg,
-      rgba(226, 232, 240, 0.22) 0%,
-      rgba(255, 255, 255, 0.45) 22%,
-      rgba(148, 163, 184, 0.18) 42%,
-      rgba(125, 211, 252, 0.32) 58%,
-      rgba(192, 132, 252, 0.28) 74%,
-      rgba(241, 245, 249, 0.38) 100%);
+      rgba(226, 232, 240, 0.30) 0%,
+      rgba(255, 255, 255, 0.58) 22%,
+      rgba(148, 163, 184, 0.24) 42%,
+      rgba(125, 211, 252, 0.42) 58%,
+      rgba(192, 132, 252, 0.38) 74%,
+      rgba(241, 245, 249, 0.48) 100%);
   background-size: 160% 160%, 240% 240%;
   background-position: var(--px) var(--py), calc(100% - var(--px)) var(--py);
   pointer-events: none;
   z-index: 5;
   mix-blend-mode: screen;
-  opacity: 0.62;
-  transition: opacity 0.28s ease, background-position 0.08s ease-out;
+  opacity: 0.76;
+  transition: opacity 0.25s ease, background-position 0.08s ease-out;
 }
 .chrome-shine-overlay.foil-active,
-.foil-active .chrome-shine-overlay { opacity: 0.95; }
+.foil-active .chrome-shine-overlay { opacity: 1; }
 .chrome-shine-overlay::after {
   content: '';
   position: absolute;
   top: -20%; bottom: -20%;
-  width: 48%;
+  width: 52%;
   background: linear-gradient(90deg,
     transparent,
-    rgba(255, 255, 255, 0.62),
-    rgba(165, 243, 252, 0.42),
-    rgba(216, 180, 254, 0.36),
+    rgba(255, 255, 255, 0.78),
+    rgba(165, 243, 252, 0.52),
+    rgba(216, 180, 254, 0.45),
     transparent);
-  animation: foilSweep 3.4s ease-in-out infinite;
+  animation: foilSweep 3.1s ease-in-out infinite;
 }
 
 .reverse-holo-shine-overlay {
@@ -3106,6 +3120,7 @@ button, input, select, textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .holo-shine-overlay::before,
   .holo-shine-overlay::after,
   .chrome-shine-overlay::after,
   .reverse-holo-shine-overlay::after { animation: none; }

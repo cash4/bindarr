@@ -920,7 +920,14 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                 min={1}
                 max={99}
                 value={bulkQty}
-                onChange={(e) => setBulkQty(Math.max(1, Math.min(99, parseInt(e.target.value, 10) || 1)))}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw === '') { setBulkQty(''); return; }
+                  const n = parseInt(raw, 10);
+                  if (Number.isFinite(n)) setBulkQty(Math.min(99, Math.max(0, n)));
+                }}
+                onBlur={() => setBulkQty(Math.max(1, Math.min(99, parseInt(bulkQty, 10) || 1)))}
                 style={{ fontSize: '0.72rem', padding: '0.28rem 0.4rem', width: '54px', textAlign: 'center' }}
               />
               <button
@@ -1054,7 +1061,14 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                           min={1}
                           max={99}
                           value={draft.qty}
-                          onChange={(e) => updateDraft({ qty: Math.max(1, Math.min(99, parseInt(e.target.value, 10) || 1)) })}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === '') { updateDraft({ qty: '' }); return; }
+                            const n = parseInt(raw, 10);
+                            if (Number.isFinite(n)) updateDraft({ qty: Math.min(99, Math.max(0, n)) });
+                          }}
+                          onBlur={() => updateDraft({ qty: Math.max(1, Math.min(99, parseInt(draft.qty, 10) || 1)) })}
                           style={{ fontSize: '0.74rem', padding: '0.2rem 0.35rem', width: '48px', height: '30px', textAlign: 'center' }}
                         />
                         <button
