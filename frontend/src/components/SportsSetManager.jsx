@@ -1,17 +1,19 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Trash2, ChevronDown, ChevronUp, X, RefreshCw, Sparkles, Search, Download } from 'lucide-react';
+import { Trash2, ChevronDown, ChevronUp, X, RefreshCw, Sparkles, Search, Download, ExternalLink, DollarSign, CheckCircle2 } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 
 const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
 
-export default function SportsSetManager({ cardsightConfigured = false, refreshKey = 0, onChanged, showToast }) {
+export default function SportsSetManager({ cardsightConfigured = false, refreshKey = 0, onChanged, onOpenSet, showToast }) {
   const { t } = useT();
   const [sets, setSets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [expandedSetId, setExpandedSetId] = useState(null);
   const [setCards, setSetCards] = useState({}); // setId -> cards[]
+  const [refreshingSetId, setRefreshingSetId] = useState(null);
+  const [refreshingOwned, setRefreshingOwned] = useState(false);
 
   // CardSight catalog set search & 1-click import
   const [csQuery, setCsQuery] = useState('');
@@ -21,6 +23,7 @@ export default function SportsSetManager({ cardsightConfigured = false, refreshK
   const [csResults, setCsResults] = useState([]);
   const [csError, setCsError] = useState('');
   const [csImportingId, setCsImportingId] = useState(null);
+  const [csImported, setCsImported] = useState(null);
 
   const loadSets = useCallback(async (signal) => {
     setLoading(true);
@@ -143,6 +146,7 @@ export default function SportsSetManager({ cardsightConfigured = false, refreshK
   const handleCsImport = async (csSet) => {
     setCsImportingId(csSet.id);
     setCsError('');
+    setCsImported(null);
     try {
       const { data } = await sendJson('/api/sports/sets/import-cardsight', 'POST', {
         cardsight_set_id: csSet.id,
@@ -154,12 +158,41 @@ export default function SportsSetManager({ cardsightConfigured = false, refreshK
         ? t('sports.csImportedPricedToast', { count: data.imported, priced: data.priced, set: data.set_name })
         : t('sports.csvImportedToast', { count: data.imported, set: data.set_name });
       showToast && showToast(toastMsg);
+      setCsImported(data);
       await loadSets();
       onChanged && onChanged();
     } catch (err) {
       setCsError(err.message || t('sports.csImportErr'));
     } finally {
       setCsImportingId(null);
+    }
+  };
+
+  const refreshSetPrices = async (set) => {
+    if (refreshingSetId || refreshingOwned) return;
+    setRefreshingSetId(set.id);
+    try {
+      const { data } = await sendJson(`/api/sports/sets/${encodeURIComponent(set.id)}/refresh-prices`, 'POST', {});
+      showToast && showToast(t('sports.pricesRefreshedToast', { priced: data.priced, total: data.total, set: set.name }));
+      onChanged && onChanged();
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.pricesRefreshErr'));
+    } finally {
+      setRefreshingSetId(null);
+    }
+  };
+
+  const refreshOwnedPrices = async () => {
+    if (refreshingOwned || refreshingSetId) return;
+    setRefreshingOwned(true);
+    try {
+      const { data } = await sendJson('/api/sports/prices/refresh-owned', 'POST', {});
+      showToast && showToast(t('sports.ownedPricesRefreshedToast', { priced: data.priced, total: data.total }));
+      onChanged && onChanged();
+    } catch (err) {
+      showToast && showToast(err.message || t('sports.pricesRefreshErr'));
+    } finally {
+      setRefreshingOwned(false);
     }
   };
 
@@ -213,6 +246,34 @@ export default function SportsSetManager({ cardsightConfigured = false, refreshK
             <div style={{ fontSize: '0.82rem', color: '#f87171' }}>{csError}</div>
           )}
 
+          {csImported && (
+            <div style={{
+              padding: '0.65rem 0.85rem', borderRadius: '8px',
+              background: 'rgba(34, 197, 94, 0.12)', border: '1px solid rgba(34, 197, 94, 0.35)',
+              color: 'var(--text-strong)', fontSize: '0.84rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <CheckCircle2 size={15} style={{ color: '#22c55e', flexShrink: 0 }} />
+                <span>
+                  {csImported.priced > 0
+                    ? t('sports.csImportedPricedToast', { count: csImported.imported, priced: csImported.priced, set: csImported.set_name })
+                    : t('sports.csvImportedToast', { count: csImported.imported, set: csImported.set_name })}
+                </span>
+              </div>
+              {onOpenSet && csImported.set_id && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
+                  onClick={() => onOpenSet({ setId: csImported.set_id, game: 'sports', lang: 'en' })}
+                >
+                  <ExternalLink size={13} />
+                  <span>{t('sports.openInBrowse')}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {csResults.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '280px', overflowY: 'auto' }}>
               {csResults.map((s) => (
@@ -255,6 +316,18 @@ export default function SportsSetManager({ cardsightConfigured = false, refreshK
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          {cardsightConfigured && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: '0.78rem', padding: '0.35rem 0.65rem' }}
+              disabled={busy || refreshingOwned || refreshingSetId !== null}
+              onClick={refreshOwnedPrices}
+            >
+              <DollarSign size={14} />
+              <span>{refreshingOwned ? t('sports.refreshingPrices') : t('sports.updateOwnedPricesBtn')}</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary"
@@ -320,6 +393,29 @@ export default function SportsSetManager({ cardsightConfigured = false, refreshK
                   </button>
 
                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    {onOpenSet && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ fontSize: '0.75rem', padding: '0.28rem 0.55rem' }}
+                        onClick={() => onOpenSet({ setId: s.id, game: 'sports', lang: 'en' })}
+                      >
+                        <ExternalLink size={13} />
+                        <span>{t('sports.openInBrowse')}</span>
+                      </button>
+                    )}
+                    {cardsightConfigured && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ fontSize: '0.75rem', padding: '0.28rem 0.55rem' }}
+                        disabled={busy || refreshingSetId !== null || refreshingOwned}
+                        onClick={() => refreshSetPrices(s)}
+                      >
+                        <DollarSign size={13} />
+                        <span>{refreshingSetId === s.id ? t('sports.refreshingPrices') : t('sports.refreshPricesBtn')}</span>
+                      </button>
+                    )}
                     {s.unowned > 0 && (
                       <button
                         type="button"

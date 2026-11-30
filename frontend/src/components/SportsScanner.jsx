@@ -180,7 +180,7 @@ function PhotoSlot({ label, hint, image, onPick, onClear, disabled }) {
   );
 }
 
-export default function SportsScanner({ active = true, onAddSuccess, showToast }) {
+export default function SportsScanner({ active = true, onAddSuccess, onOpenSet, showToast }) {
   const { t } = useT();
   const [entryMode, setEntryMode] = useState('live'); // 'live' | 'manual' | 'csv'
   const [status, setStatus] = useState(null);
@@ -464,7 +464,7 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
         active ? <SportsLiveScanner status={status} onAddSuccess={onAddSuccess} showToast={showToast} /> : null
       ) : entryMode === 'csv' ? (
         <>
-          <SportsSetManager cardsightConfigured={!!status?.cardsight} refreshKey={setsRefreshKey} onChanged={onAddSuccess} showToast={showToast} />
+          <SportsSetManager cardsightConfigured={!!status?.cardsight} refreshKey={setsRefreshKey} onChanged={onAddSuccess} onOpenSet={onOpenSet} showToast={showToast} />
           <form className="glass-panel" onSubmit={handleCsvImport} style={{ padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--text-strong)' }}>{t('sports.csvTitle')}</h3>
@@ -487,10 +487,22 @@ export default function SportsScanner({ active = true, onAddSuccess, showToast }
             <div style={{
               padding: '0.7rem 0.9rem', borderRadius: '8px',
               background: 'rgba(34, 197, 94, 0.12)', border: '1px solid rgba(34, 197, 94, 0.35)',
-              color: 'var(--text-strong)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem',
+              color: 'var(--text-strong)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem',
             }}>
-              <CheckCircle2 size={16} style={{ color: '#22c55e', flexShrink: 0 }} />
-              <span>{t('sports.csvSuccessSummary', { count: csvResult.imported, set: csvResult.set_name, owned: csvResult.owned_added })}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <CheckCircle2 size={16} style={{ color: '#22c55e', flexShrink: 0 }} />
+                <span>{t('sports.csvSuccessSummary', { count: csvResult.imported, set: csvResult.set_name, owned: csvResult.owned_added })}</span>
+              </div>
+              {onOpenSet && csvResult.set_id && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
+                  onClick={() => onOpenSet({ setId: csvResult.set_id, game: 'sports', lang: 'en' })}
+                >
+                  {t('sports.openInBrowse')}
+                </button>
+              )}
             </div>
           )}
 

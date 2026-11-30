@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entriesOf, isComplete, filterCards, purchaseList, valueParts } from './setCompletion.js';
+import { entriesOf, isComplete, filterCards, purchaseList, valueParts, isRookieCard, shortAttributeLabel } from './setCompletion.js';
 
 // Shaped like GET /api/set-completion cards.
 const cards = [
@@ -47,16 +47,23 @@ test('missing value parts never add currencies together', () => {
 
 test('in-set search, rarity, wishlist, and sort filters work together', () => {
   const rich = [
-    { id: '1', name: 'Aaron Judge', number: '1', rarity: 'Base', price: 2.5, owned: 1, wishlisted: false, variants: [] },
-    { id: '2', name: 'Shohei Ohtani', number: '140', rarity: 'Rare', price: 15.0, owned: 0, wishlisted: true, variants: [] },
-    { id: '3', name: 'Bobby Witt Jr.', number: '200', rarity: 'Rare', price: null, owned: 0, wishlisted: false, variants: [] },
+    { id: '1', name: 'Aaron Judge', number: '1', rarity: 'Base', price: 2.5, owned: 1, wishlisted: false, attributes: [], variants: [] },
+    { id: '2', name: 'Shohei Ohtani', number: '140', rarity: 'Rare', price: 15.0, owned: 0, wishlisted: true, attributes: ['Rookie', 'Autograph'], variants: [] },
+    { id: '3', name: 'Bobby Witt Jr.', number: '200', rarity: 'Rare', price: null, owned: 0, wishlisted: false, attributes: ['Relic'], variants: [] },
   ];
   const ids = (list) => list.map(c => c.id);
   assert.deepEqual(ids(filterCards(rich, { query: 'judge' })), ['1']);
   assert.deepEqual(ids(filterCards(rich, { query: '#140' })), ['2']);
+  assert.deepEqual(ids(filterCards(rich, { query: 'rc' })), ['2']);
+  assert.deepEqual(ids(filterCards(rich, { query: 'auto' })), ['2']);
   assert.deepEqual(ids(filterCards(rich, { rarity: 'Rare' })), ['2', '3']);
   assert.deepEqual(ids(filterCards(rich, { wishlistedOnly: true })), ['2']);
+  assert.deepEqual(ids(filterCards(rich, { rookiesOnly: true })), ['2']);
   assert.deepEqual(ids(filterCards(rich, { sort: 'price-desc' })), ['2', '1', '3']);
   assert.deepEqual(ids(filterCards(rich, { sort: 'price-asc' })), ['1', '2', '3']);
   assert.deepEqual(ids(filterCards(rich, { sort: 'name' })), ['1', '3', '2']);
+  assert.equal(isRookieCard(rich[1]), true);
+  assert.equal(shortAttributeLabel('Rookie'), 'RC');
+  assert.equal(shortAttributeLabel('Autograph'), 'AUTO');
+  assert.equal(shortAttributeLabel('Relic'), 'MEM');
 });

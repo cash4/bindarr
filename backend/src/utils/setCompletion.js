@@ -153,12 +153,22 @@ function buildCompletion({ game, set, cards, owned, wanted = [] }) {
         .map(v => ({ printing: v.printing, price: known(card[v.column]) }));
       variants = listed.length ? [...listed, ...extra].map(v => ({ ...v, owned: own.printings[v.printing] || 0 })) : [];
     }
+    let attributes = [];
+    if (card.subtypes) {
+      try {
+        const parsed = Array.isArray(card.subtypes) ? card.subtypes : JSON.parse(card.subtypes);
+        if (Array.isArray(parsed)) attributes = parsed.map(a => String(a || '').trim()).filter(Boolean);
+      } catch {
+        // Ignore malformed subtypes JSON.
+      }
+    }
     return {
       id: card.id,
       name: card.name,
       printed_name: card.printed_name || null,
       number: card.number || '',
       rarity: card.rarity || '',
+      attributes,
       image_url: card.image_url || '',
       image_url_back: card.image_url_back || null,
       orientation: card.orientation || null,

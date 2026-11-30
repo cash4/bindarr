@@ -19,7 +19,7 @@ const router = express.Router();
 // lorcana-1, pokemontcgapi-SV1. Anything else is refused before it reaches a URL.
 const SET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-const CARD_COLUMNS = `id, name, printed_name, number, rarity, image_url, image_url_back, language, set_id, set_name,
+const CARD_COLUMNS = `id, name, printed_name, number, rarity, subtypes, image_url, image_url_back, language, set_id, set_name,
   orientation, type_line,
   price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition, price_currency,
   price_source, tcgplayer_product_id`;

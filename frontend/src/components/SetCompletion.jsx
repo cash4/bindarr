@@ -17,7 +17,7 @@ import { GAMES, defaultGame, gameOptions, showGamePicker } from '../utils/games'
 import { getLanguagesForGame, displayName, langName } from '../utils/languages';
 import { getPrintingBadgeLabel, getPrintingBadgeStyle } from '../utils/cardPrinting';
 import { getPrintings, printingLabel } from '../utils/cardOptions';
-import { filterCards, isComplete, purchaseList, valueParts } from '../utils/setCompletion';
+import { filterCards, isComplete, purchaseList, valueParts, cardAttributes, isRookieCard, shortAttributeLabel } from '../utils/setCompletion';
 import { buildMassEntry, massEntryPage } from '../utils/tcgMassEntryUrl';
 import { useTabParam, setTabParam } from '../utils/router';
 import { setParam, parseSetParam } from '../utils/routes';
@@ -59,7 +59,9 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const [cardQuery, setCardQuery] = useState('');
   const [rarityFilter, setRarityFilter] = useState('');
   const [wishlistedOnly, setWishlistedOnly] = useState(false);
+  const [rookiesOnly, setRookiesOnly] = useState(false);
   const [sortBy, setSortBy] = useState('number');
+  const [refreshingPrices, setRefreshingPrices] = useState(false);
   const [zoom, setZoom] = useState(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
@@ -80,6 +82,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     setCardQuery('');
     setRarityFilter('');
     setWishlistedOnly(false);
+    setRookiesOnly(false);
     setSortBy('number');
   }
   const exitSelect = () => { setSelectMode(false); setSelected(new Set()); };
@@ -230,7 +233,8 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     ? [...new Set(data.cards.map(c => c.rarity).filter(Boolean))].sort((a, b) => a.localeCompare(b))
     : [];
   const hasWishlisted = !!(data && data.cards.some(c => c.wishlisted));
-  const hasCardFilters = Boolean(cardQuery.trim() || rarityFilter || wishlistedOnly || sortBy !== 'number');
+  const hasRookies = !!(data && data.cards.some(c => isRookieCard(c)));
+  const hasCardFilters = Boolean(cardQuery.trim() || rarityFilter || wishlistedOnly || rookiesOnly || sortBy !== 'number');
   const shown = data
     ? filterCards(data.cards, {
         show,
@@ -238,6 +242,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         query: cardQuery,
         rarity: rarityFilter,
         wishlistedOnly,
+        rookiesOnly,
         sort: sortBy,
       })
     : [];
@@ -252,15 +257,17 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     ? `${t('fx.convertedTotal', { currency: missingTotal.currency, date: missingTotal.date })} · ${t('fx.subtotals', { list: parts.map(([cur, v]) => priceText(v, cur)).join(' · ') })}`
     : undefined;
 
-  const quickAddCard = async (card, e) => {
+  const quickAddCard = async (card, e, printingOverride = null) => {
     e.preventDefault();
     e.stopPropagation();
     if (!card?.id || addingIds.has(card.id)) return;
     // If a Pokémon card only exists in one printing (e.g. Holo-only EX/SIR),
     // file it under that printing instead of 'Normal'.
-    const defaultPrinting = Array.isArray(card.variants) && card.variants.length === 1
-      ? card.variants[0].printing
-      : 'Normal';
+    const chosenPrinting = printingOverride || (
+      Array.isArray(card.variants) && card.variants.length === 1
+        ? card.variants[0].printing
+        : 'Normal'
+    );
     setAddingIds(prev => new Set(prev).add(card.id));
     try {
       const res = await fetch('/api/collection', {
@@ -270,13 +277,35 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
           card_id: card.id,
           quantity: 1,
           condition: 'Near Mint',
-          printing: defaultPrinting,
+          printing: chosenPrinting,
           language: langName((data && data.lang) || lang),
         }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || t('sets.errAdd'));
-      showToast && showToast(t('sets.addedOne', { name: displayName(card) }));
+      const entryIds = Array.isArray(body.ids) && body.ids.length
+        ? body.ids
+        : (body.id ? [body.id] : []);
+      const name = displayName(card);
+      const toastMsg = printingOverride
+        ? t('sets.addedPrinting', { name, printing: printingLabel(t, chosenPrinting, card.game) })
+        : t('sets.addedOne', { name });
+      const undoOpts = entryIds.length ? {
+        actionLabel: t('toast.undo'),
+        onAction: async () => {
+          const results = await Promise.all(
+            entryIds.map(id => fetch(`/api/collection/${id}?trash=0`, { method: 'DELETE' }))
+          );
+          if (results.some(r => !r.ok)) {
+            showToast && showToast(t('sets.errRemove'));
+            return;
+          }
+          showToast && showToast(t('sets.undoneOne', { name }));
+          onAddSuccess && onAddSuccess();
+          if (target) load(target);
+        },
+      } : undefined;
+      showToast && showToast(toastMsg, undoOpts);
       onAddSuccess && onAddSuccess();
       if (target) load(target);
     } catch (err) {
@@ -288,6 +317,30 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         return next;
       });
     }
+  };
+
+  const handleRefreshSet = async () => {
+    if (!target || loading || refreshingPrices) return;
+    if (data && data.game === 'sports') {
+      setRefreshingPrices(true);
+      try {
+        const res = await fetch(`/api/sports/sets/${encodeURIComponent(data.set.id)}/refresh-prices`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        if (res.ok) {
+          const body = await res.json().catch(() => ({}));
+          showToast && showToast(t('sports.pricesRefreshedToast', { priced: body.priced || 0, total: body.total || 0, set: data.set.name }));
+          onAddSuccess && onAddSuccess();
+        }
+      } catch {
+        // Best-effort: still reload the set even if CardSight isn't configured.
+      } finally {
+        setRefreshingPrices(false);
+      }
+    }
+    load(target, { refresh: true });
   };
 
   const gamePrintings = getPrintings((data && data.game) || game);
@@ -527,7 +580,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   {setCodeShown}{data.set.release_date ? ` · ${String(data.set.release_date).replace(/\//g, '-')}` : ''}
                 </div>
               </div>
-              <button type="button" className="btn btn-secondary btn-icon-only" onClick={() => load(target, { refresh: true })} disabled={loading}
+              <button type="button" className="btn btn-secondary btn-icon-only" onClick={handleRefreshSet} disabled={loading || refreshingPrices}
                 title={t('sets.refresh')} aria-label={t('sets.refresh')} style={{ width: '34px', height: '34px' }}>
                 <RefreshCw size={15} />
               </button>
@@ -647,6 +700,17 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                 <option value="price-asc">{t('sets.sortPriceAsc')}</option>
                 <option value="name">{t('sets.sortName')}</option>
               </select>
+              {hasRookies && (
+                <button
+                  type="button"
+                  className={`btn ${rookiesOnly ? 'btn-primary' : 'btn-secondary'}`}
+                  aria-pressed={rookiesOnly}
+                  onClick={() => setRookiesOnly(v => !v)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.76rem', height: '34px', padding: '0 0.7rem' }}
+                >
+                  {t('sets.rookiesOnly')}
+                </button>
+              )}
               {hasWishlisted && (
                 <button
                   type="button"
@@ -665,7 +729,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => { setCardQuery(''); setRarityFilter(''); setWishlistedOnly(false); setSortBy('number'); }}
+                    onClick={() => { setCardQuery(''); setRarityFilter(''); setWishlistedOnly(false); setRookiesOnly(false); setSortBy('number'); }}
                     style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
                   >
                     {t('sets.clearFilters')}
@@ -682,8 +746,12 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
               onSelectAll={() => setSelected(new Set(shown.map(c => c.id)))}
               onClear={() => setSelected(new Set())}
               selectExtras={(
-                <button type="button" className="btn btn-secondary" style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }} disabled={summary.missing === 0}
-                  onClick={() => setSelected(new Set(data.cards.filter(c => !isComplete(c, variantView)).map(c => c.id)))}>{t('sets.selectMissing')}</button>
+                <>
+                  <button type="button" className="btn btn-secondary" style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }} disabled={summary.missing === 0}
+                    onClick={() => setSelected(new Set(data.cards.filter(c => !isComplete(c, variantView)).map(c => c.id)))}>{t('sets.selectMissing')}</button>
+                  <button type="button" className="btn btn-secondary" style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }} disabled={summary.owned === 0}
+                    onClick={() => setSelected(new Set(data.cards.filter(c => c.owned > 0).map(c => c.id)))}>{t('sets.selectOwned')}</button>
+                </>
               )}
             >
               <BarDivider />
@@ -779,19 +847,52 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                         <span>#{card.number}</span>
                         {card.price != null && <span className="tcg-card-price">{showPrice(card.price, card.price_currency).text}</span>}
                       </div>
+                      {data.game === 'sports' && cardAttributes(card).length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '0.2rem' }}>
+                          {cardAttributes(card).slice(0, 3).map(attr => {
+                            const pill = shortAttributeLabel(attr);
+                            const isRc = pill === 'RC';
+                            return (
+                              <span
+                                key={attr}
+                                title={attr}
+                                style={{
+                                  fontSize: '0.55rem', fontWeight: 800, padding: '1px 4px', borderRadius: '3px',
+                                  background: isRc ? 'rgba(234, 179, 8, 0.2)' : 'rgba(99, 102, 241, 0.18)',
+                                  color: isRc ? '#facc15' : '#a5b4fc',
+                                  border: `1px solid ${isRc ? 'rgba(234, 179, 8, 0.45)' : 'rgba(99, 102, 241, 0.35)'}`,
+                                }}
+                              >
+                                {pill}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                       {variantView && card.variants.length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '0.2rem' }}>
-                          {card.variants.map(v => (
-                            <span key={v.printing} title={`${printingLabel(t, v.printing, card.game)}${v.owned ? ` × ${v.owned}` : ''}`}
-                              style={{
-                                fontSize: '0.55rem', fontWeight: 800, padding: '1px 4px', borderRadius: '3px',
-                                ...(v.owned > 0
-                                  ? getPrintingBadgeStyle(v.printing)
-                                  : { background: 'transparent', color: 'var(--text-muted)', border: '1px dashed var(--border-glass-hover)' }),
-                              }}>
-                              {getPrintingBadgeLabel(v.printing, t) || t('sets.normalBadge')}
-                            </span>
-                          ))}
+                          {card.variants.map(v => {
+                            const pLabel = printingLabel(t, v.printing, card.game);
+                            return (
+                              <button
+                                key={v.printing}
+                                type="button"
+                                disabled={addingIds.has(card.id)}
+                                onClick={(e) => quickAddCard(card, e, v.printing)}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                title={`${pLabel}${v.owned ? ` × ${v.owned}` : ''} — ${t('sets.addPrintingTitle', { printing: pLabel })}`}
+                                style={{
+                                  fontSize: '0.55rem', fontWeight: 800, padding: '1px 4px', borderRadius: '3px', cursor: 'pointer', lineHeight: 1.2,
+                                  ...(v.owned > 0
+                                    ? { ...getPrintingBadgeStyle(v.printing), border: '1px solid transparent' }
+                                    : { background: 'transparent', color: 'var(--text-muted)', border: '1px dashed var(--border-glass-hover)' }),
+                                }}
+                              >
+                                {getPrintingBadgeLabel(v.printing, t) || t('sets.normalBadge')}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </div>

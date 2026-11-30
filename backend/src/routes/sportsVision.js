@@ -1227,6 +1227,56 @@ function cardsightFetch(url, options, { maxRetries = 4 } = {}) {
   return sharedCardsightFetch(url, options, { fetchFn: fetchImpl, priority: 'high', maxRetries });
 }
 
+// Extract CardSight UUID from `/api/card-art/cardsight/<uuid>.jpg?...`.
+const CARDSIGHT_ART_UUID_RE = /\/api\/card-art\/cardsight\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jpg/i;
+function extractCardsightIdFromImageUrl(imageUrl) {
+  const m = CARDSIGHT_ART_UUID_RE.exec(String(imageUrl || ''));
+  return m ? m[1] : '';
+}
+
+// Bulk-fetch raw base market prices via POST /v1/pricing/ (up to 100 UUIDs per request).
+// Best-effort: returns Map<csCardId, price> for every card with a positive price.
+async function bulkPriceCardsightIds(csIds, { baseUrl, apiKey }) {
+  const priceByCsId = new Map();
+  const uniqueIds = [...new Set((csIds || []).filter(Boolean))];
+  const PRICE_BATCH = 100;
+  for (let offset = 0; offset < uniqueIds.length; offset += PRICE_BATCH) {
+    const batchIds = uniqueIds.slice(offset, offset + PRICE_BATCH);
+    try {
+      const pResp = await cardsightFetch(`${baseUrl}/v1/pricing/`, {
+        method: 'POST',
+        headers: {
+          'X-API-Key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          card_ids: batchIds,
+          parallel_id: null,
+          grade_id: null,
+          limit: 10,
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!pResp.ok) {
+        if (pResp.status === 429) break;
+        continue;
+      }
+      const pData = await pResp.json();
+      for (const item of (pData?.results || [])) {
+        if (!item?.success || !item?.card_id) continue;
+        const rawRecords = Array.isArray(item.data?.raw?.records) ? item.data.raw.records : [];
+        const summary = summarizePricingRecords(rawRecords);
+        if (summary.price != null && summary.price > 0) {
+          priceByCsId.set(item.card_id, summary.price);
+        }
+      }
+    } catch {
+      // Ignore transient pricing failures so the caller still gets partial results.
+    }
+  }
+  return priceByCsId;
+}
+
 // Search CardSight's catalog for sets (and releases -> sets) to import as Browse checklists.
 router.get('/cardsight/sets', async (req, res) => {
   const apiKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
@@ -1367,47 +1417,10 @@ router.post('/sets/import-cardsight', async (req, res) => {
       || formatCardsightSetName({ year, releaseName: first.releaseName, setName: first.setName });
     const setId = `sports-${slugify(setName)}`;
 
-    // Bulk-fetch raw base market prices via POST /v1/pricing/ (up to 100 UUIDs per request).
-    // Best-effort: if pricing fails or rate-limits, we still import every card with $0.
-    const priceByCsId = new Map();
     const csIds = cards
       .map(c => cleanText(c?.id, 80))
       .filter(id => UUID_RE.test(id));
-    const PRICE_BATCH = 100;
-    for (let offset = 0; offset < csIds.length; offset += PRICE_BATCH) {
-      const batchIds = csIds.slice(offset, offset + PRICE_BATCH);
-      try {
-        const pResp = await cardsightFetch(`${baseUrl}/v1/pricing/`, {
-          method: 'POST',
-          headers: {
-            'X-API-Key': apiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            card_ids: batchIds,
-            parallel_id: null,
-            grade_id: null,
-            limit: 10,
-          }),
-          signal: AbortSignal.timeout(20000),
-        });
-        if (!pResp.ok) {
-          if (pResp.status === 429) break; // stop further batches if still rate-limited after retries
-          continue;
-        }
-        const pData = await pResp.json();
-        for (const item of (pData?.results || [])) {
-          if (!item?.success || !item?.card_id) continue;
-          const rawRecords = Array.isArray(item.data?.raw?.records) ? item.data.raw.records : [];
-          const summary = summarizePricingRecords(rawRecords);
-          if (summary.price != null && summary.price > 0) {
-            priceByCsId.set(item.card_id, summary.price);
-          }
-        }
-      } catch {
-        // Ignore transient pricing failures so the checklist import still succeeds.
-      }
-    }
+    const priceByCsId = await bulkPriceCardsightIds(csIds, { baseUrl, apiKey });
 
     let pricedCount = 0;
     const imported = await db.withTransaction(async () => {
@@ -1460,6 +1473,124 @@ router.post('/sets/import-cardsight', async (req, res) => {
   } catch (err) {
     console.error('CardSight set import failed:', err.message);
     res.status(502).json({ error: 'Failed to import set from CardSight.' });
+  }
+});
+
+// Refresh CardSight market prices for every card in an imported Sports set.
+router.post('/sets/:setId/refresh-prices', async (req, res) => {
+  const apiKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
+  if (!apiKey) {
+    return res.status(503).json({ error: 'CARDSIGHT_API_KEY is not configured on the server.' });
+  }
+  const setId = cleanText(req.params.setId, 140);
+  if (!setId) return res.status(400).json({ error: 'Invalid set id.' });
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+
+  try {
+    const rows = await db.all(
+      `SELECT id, name, set_name, number, image_url, supertype
+         FROM card_cache
+        WHERE game = 'sports' AND LOWER(set_id) = LOWER(?)`,
+      [setId]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ error: 'Sports set not found.' });
+    }
+
+    const csIdByCardId = new Map();
+    for (const r of rows) {
+      const csId = extractCardsightIdFromImageUrl(r.image_url);
+      if (csId) csIdByCardId.set(r.id, csId);
+    }
+
+    const priceByCsId = await bulkPriceCardsightIds([...csIdByCardId.values()], { baseUrl, apiKey });
+    let priced = 0;
+    await db.withTransaction(async () => {
+      for (const [cardId, csId] of csIdByCardId) {
+        const price = priceByCsId.get(csId);
+        if (price != null && price > 0) {
+          await db.run(
+            `UPDATE card_cache SET price_trend = ?, price_currency = 'USD' WHERE id = ?`,
+            [price, cardId]
+          );
+          priced += 1;
+        }
+      }
+    });
+
+    res.json({ set_id: setId, total: rows.length, priced });
+  } catch (err) {
+    console.error('Sports set price refresh failed:', err.message);
+    res.status(502).json({ error: 'Failed to refresh sports set prices.' });
+  }
+});
+
+// Batch-refresh CardSight market prices for all sports cards owned by the current user.
+router.post('/prices/refresh-owned', async (req, res) => {
+  const apiKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
+  if (!apiKey) {
+    return res.status(503).json({ error: 'CARDSIGHT_API_KEY is not configured on the server.' });
+  }
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+
+  try {
+    const rows = await db.all(
+      `SELECT DISTINCT cc.id, cc.name, cc.set_name, cc.number, cc.image_url, cc.supertype, cc.rarity
+         FROM collection c
+         JOIN card_cache cc ON cc.id = c.card_id
+        WHERE c.user_id = ? AND c.list_type = 'collection' AND cc.game = 'sports'`,
+      [req.user.id]
+    );
+    if (!rows.length) {
+      return res.json({ total: 0, priced: 0 });
+    }
+
+    const withCsId = [];
+    const withoutCsId = [];
+    for (const r of rows) {
+      const csId = extractCardsightIdFromImageUrl(r.image_url);
+      if (csId) withCsId.push({ row: r, csId });
+      else withoutCsId.push(r);
+    }
+
+    const updates = new Map();
+    if (withCsId.length) {
+      const priceByCsId = await bulkPriceCardsightIds(withCsId.map(x => x.csId), { baseUrl, apiKey });
+      for (const { row, csId } of withCsId) {
+        const price = priceByCsId.get(csId);
+        if (price != null && price > 0) updates.set(row.id, price);
+      }
+    }
+
+    // For photo-scanned sports cards without a CardSight UUID in image_url,
+    // look up up to 40 via CardSight catalog/pricing search (rate-limited).
+    for (const row of withoutCsId.slice(0, 40)) {
+      const result = await lookupCardSightPrice({
+        player: row.name,
+        setName: row.set_name,
+        number: row.number,
+        parallel: row.rarity && row.rarity !== 'Base' ? row.rarity : '',
+        sport: row.supertype || '',
+        apiKey,
+      });
+      if (result?.price != null && result.price > 0) {
+        updates.set(row.id, result.price);
+      }
+    }
+
+    await db.withTransaction(async () => {
+      for (const [cardId, price] of updates) {
+        await db.run(
+          `UPDATE card_cache SET price_trend = ?, price_currency = 'USD' WHERE id = ?`,
+          [price, cardId]
+        );
+      }
+    });
+
+    res.json({ total: rows.length, priced: updates.size });
+  } catch (err) {
+    console.error('Owned sports price refresh failed:', err.message);
+    res.status(502).json({ error: 'Failed to refresh owned sports card prices.' });
   }
 });
 

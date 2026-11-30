@@ -18,16 +18,34 @@ export function entriesOf(card, variants = false) {
 // Complete: nothing left to get for this card in this view.
 export const isComplete = (card, variants = false) => entriesOf(card, variants).every(e => e.owned);
 
+const ROOKIE_RE = /^(rc|rookie(\s+card)?)$/i;
+export function cardAttributes(card) {
+  return Array.isArray(card?.attributes) ? card.attributes.filter(Boolean) : [];
+}
+export function isRookieCard(card) {
+  return cardAttributes(card).some(a => ROOKIE_RE.test(String(a).trim()));
+}
+
+// Compact display pill for a sports card attribute ('Rookie' -> 'RC', 'Autograph' -> 'AUTO', etc.).
+export function shortAttributeLabel(attr) {
+  const s = String(attr || '').trim();
+  if (!s) return '';
+  if (ROOKIE_RE.test(s)) return 'RC';
+  if (/^auto(graph)?$/i.test(s)) return 'AUTO';
+  if (/^(relic|memorabilia|mem|jersey|patch)$/i.test(s)) return 'MEM';
+  return s.length > 8 ? s.slice(0, 8) : s.toUpperCase();
+}
+
 // show: 'all' | 'owned' | 'missing'. In the variant view a card with at least
 // one owned finish shows under "owned" (with its finish badges showing which
 // printings are owned vs missing), and still shows under "missing" until every
 // finish is owned so nothing left to buy disappears.
 // Optional in-set filters: `query` (matches name, printed_name, #number,
-// rarity, type_line), `rarity` (exact match), `wishlistedOnly` (boolean),
-// `sort` ('number' | 'price-desc' | 'price-asc' | 'name').
+// rarity, type_line, attributes), `rarity` (exact match), `wishlistedOnly`,
+// `rookiesOnly`, `sort` ('number' | 'price-desc' | 'price-asc' | 'name').
 export function filterCards(
   cards,
-  { show = 'all', variants = false, query = '', rarity = '', wishlistedOnly = false, sort = 'number' } = {},
+  { show = 'all', variants = false, query = '', rarity = '', wishlistedOnly = false, rookiesOnly = false, sort = 'number' } = {},
 ) {
   let out = cards || [];
   if (show === 'owned') out = out.filter(c => entriesOf(c, variants).some(e => e.owned));
@@ -39,6 +57,9 @@ export function filterCards(
   if (wishlistedOnly) {
     out = out.filter(c => !!c.wishlisted);
   }
+  if (rookiesOnly) {
+    out = out.filter(c => isRookieCard(c));
+  }
   const rawQ = String(query || '').trim().toLowerCase();
   if (rawQ) {
     const numQ = rawQ.startsWith('#') ? rawQ.slice(1) : rawQ;
@@ -48,11 +69,17 @@ export function filterCards(
       const num = String(c.number || '').toLowerCase();
       const rar = String(c.rarity || '').toLowerCase();
       const type = String(c.type_line || '').toLowerCase();
+      const attrs = cardAttributes(c);
+      const attrMatch = attrs.some(a => {
+        const lower = String(a).toLowerCase();
+        return lower.includes(rawQ) || shortAttributeLabel(a).toLowerCase() === rawQ;
+      });
       return name.includes(rawQ)
         || printed.includes(rawQ)
         || (numQ && num.includes(numQ))
         || rar.includes(rawQ)
-        || type.includes(rawQ);
+        || type.includes(rawQ)
+        || attrMatch;
     });
   }
 

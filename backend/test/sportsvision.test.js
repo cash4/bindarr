@@ -475,6 +475,25 @@ async function main() {
     const acunaRow = await db.get(`SELECT price_trend FROM card_cache WHERE id = ?`, [`${csImp.set_id}-1`]);
     assert.strictEqual(acunaRow.price_trend, 13.5);
 
+    // 10. Refresh prices for the imported sports set + owned sports cards.
+    r = await fetch(`${base}/sets/${encodeURIComponent(csImp.set_id)}/refresh-prices`, { method: 'POST' });
+    assert.strictEqual(r.status, 200);
+    const refSet = await r.json();
+    assert.strictEqual(refSet.total, 2);
+    assert.strictEqual(refSet.priced, 1);
+
+    // Mark Acuna owned and refresh owned sports prices.
+    await db.run(
+      `INSERT INTO collection (user_id, card_id, quantity, condition, printing, language, list_type, game)
+       VALUES (1, ?, 1, 'Near Mint', 'Normal', 'English', 'collection', 'sports')`,
+      [`${csImp.set_id}-1`]
+    );
+    r = await fetch(`${base}/prices/refresh-owned`, { method: 'POST' });
+    assert.strictEqual(r.status, 200);
+    const refOwned = await r.json();
+    assert.ok(refOwned.total >= 1);
+    assert.ok(refOwned.priced >= 1);
+
     console.log('sportsvision.test.js: all assertions passed');
   } finally {
     sportsRouter._setFetch(null);
