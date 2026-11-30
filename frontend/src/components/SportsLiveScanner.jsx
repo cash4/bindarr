@@ -14,9 +14,17 @@ import { useCameraStream } from './scanner/useCameraStream';
 import { useScanPipeline } from './scanner/useScanPipeline';
 import { useGuideGesture } from './scanner/useGuideGesture';
 import { useStableCallback } from '../utils/useStableCallback';
-import { signatureDistance } from '../utils/cardSignature';
+import { quadSignature, signatureDistance } from '../utils/cardSignature';
 import { buildFramedCanvas as frameCanvas, buildFullVideoCanvas, localDewarpCard } from './scanner/scanFrame';
 import { DetectOutline, AutoStatePill } from './scanner/LiveOverlays';
+
+const STAND_FULL_QUAD = [
+  { x: 0.08, y: 0.08 },
+  { x: 0.92, y: 0.08 },
+  { x: 0.92, y: 0.92 },
+  { x: 0.08, y: 0.92 },
+];
+const STAND_MODE_KEY = 'bindarr_sports_stand_mode';
 
 const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
 const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
@@ -36,6 +44,10 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const [scanSport, setScanSport] = useState('Baseball');
   const [autoAdd, setAutoAdd] = useState(true);
   const [autoScan, setAutoScan] = useState(true);
+  const [standMode, setStandMode] = useState(() => {
+    try { return localStorage.getItem(STAND_MODE_KEY) === '1'; } catch { return false; }
+  });
+  const [standPill, setStandPill] = useState(null);
   const [scanFlash, setScanFlash] = useState(null);
 
   // Single-card state
@@ -82,6 +94,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   autoAddRef.current = autoAdd;
   const scanSportRef = useRef(scanSport);
   scanSportRef.current = scanSport;
+
+  const standModeRef = useRef(standMode);
+  standModeRef.current = standMode;
+  const toggleStandMode = (checked) => {
+    setStandMode(checked);
+    try { localStorage.setItem(STAND_MODE_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
+  };
 
   // Pause auto-capture while viewing the Pair Check screen
   captureBlockedRef.current = captureMode === 'stack' && stackPhase === 'pair';
@@ -142,14 +161,14 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   ), [guide.guideAngle, guide.guideScale]);
 
   const {
-    detectQuadStore, autoStateStore, detectorDown,
+    detectQuadStore, autoStateStore, detectorDown, bestFrame,
     autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
     sawSlide, slideSettled, lastCaptureAt, autoScanRef, minFillRef, minSteadyRef, steadyDriftRef, refreshAutoState,
   } = useScanPipeline({
-    cameraActive, autoScan, videoRef, buildFramedCanvas,
+    cameraActive, autoScan: autoScan && !standMode, videoRef, buildFramedCanvas,
     handleCaptureRef, loadingRef, captureBlockedRef, resolvedDupIdRef, t,
   });
-  autoScanRef.current = autoScan;
+  autoScanRef.current = autoScan && !standMode;
   // Chrome/refractor sports cards (e.g. Topps Finest / Chrome) shimmer slightly
   // along metallic borders between frames, so relax corner drift (0.035 vs 0.012),
   // steady frame count (2 vs 4), and fill (0.28) — duplicate captures are still
@@ -199,9 +218,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     const wholeFrameCanvas = buildFullVideoCanvas(v, 1400);
     const framed = (wholeFrameCanvas || fullCanvas).toDataURL('image/jpeg', 0.9);
     // Perspective-warp the detected 4 corners to a straight, card-only rectangle
-    // (745x1043 portrait or 1043x745 landscape). Fall back to guide crop if no quad.
-    const quad = lastRawQuad.current;
-    const cropped = (quad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef))
+    // ONLY when not in Stand Mode and the detected quad actually covers the card
+    // (fill >= 0.30). Borderless geometric chrome cards (like 2018 Finest) can
+    // produce small interior triangles — fall back to the full guide frame instead.
+    const quad = standModeRef.current ? null : lastRawQuad.current;
+    const quadFill = bestFrame.current?.fill ?? 0;
+    const useQuad = quad && quadFill >= 0.30;
+    const cropped = (useQuad && localDewarpCard(fullCanvas, quad, dewarpCanvasRef))
       || fullCanvas.toDataURL('image/jpeg', 0.9);
 
     // Disarm auto-capture until card slides out or flips
@@ -244,12 +267,97 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
       });
     }
   }, [
-    videoRef, buildFramedCanvas, lastRawQuad, autoArmed, lastCaptureAt,
+    videoRef, buildFramedCanvas, lastRawQuad, bestFrame, autoArmed, lastCaptureAt,
     capturedQuad, capturedSig, lastSig, changedFrames, sawSlide, slideSettled,
     refreshAutoState, signal, enqueuePair,
   ]);
 
   handleCaptureRef.current = () => captureCurrentCard(false);
+
+  // Stand Mode auto-capture loop: bypasses the corner detector completely (ideal
+  // for fixed scanning boxes and borderless/chrome cards like Topps Finest where
+  // geometric patterns confuse corner detection). Triggers when the frame settles
+  // on a new card/side whose appearance differs from the last captured frame.
+  useEffect(() => {
+    if (!cameraActive || !standMode || !autoScan) {
+      setStandPill(null);
+      return undefined;
+    }
+    const W = 120;
+    const H = 168;
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = W;
+    probeCanvas.height = H;
+    const ctx = probeCanvas.getContext('2d', { willReadFrequently: true });
+
+    let prevSig = null;
+    let steadyCount = 0;
+    let armed = true;
+
+    const timer = setInterval(() => {
+      if (captureBlockedRef.current) {
+        setStandPill({ label: t('sports.standPaused'), color: '#fbbf24' });
+        return;
+      }
+      const v = videoRef.current;
+      const guideEl = document.querySelector('.scan-card-guide');
+      if (!v?.videoWidth || v.readyState < 2 || !guideEl) return;
+
+      const framed = buildFramedCanvas(v, guideEl, W);
+      if (!framed) return;
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(framed, 0, 0, W, H);
+      const { data } = ctx.getImageData(0, 0, W, H);
+      const sig = quadSignature(data, W, H, STAND_FULL_QUAD);
+
+      if (!sig) {
+        // Empty / flat mat — re-arm for the next card.
+        prevSig = null;
+        steadyCount = 0;
+        armed = true;
+        setStandPill({ label: t('sports.standWaiting'), color: 'rgba(255,255,255,0.65)' });
+        return;
+      }
+
+      const frameDiff = prevSig ? signatureDistance(prevSig, sig) : 1;
+      prevSig = sig;
+
+      if (frameDiff < 0.08) {
+        steadyCount += 1;
+      } else {
+        steadyCount = 0;
+        setStandPill({ label: t('sports.standSettling'), color: '#fbbf24' });
+        return;
+      }
+
+      const lastCap = lastCapturedSigRef.current;
+      const distFromLast = lastCap ? signatureDistance(lastCap, sig) : 1;
+
+      if (!armed) {
+        if (distFromLast >= 0.14) {
+          armed = true;
+        } else {
+          setStandPill({ label: t('sports.standNextCard'), color: '#fbbf24' });
+          return;
+        }
+      }
+
+      if (armed && steadyCount >= 2 && distFromLast >= 0.14) {
+        const now = Date.now();
+        if (now - lastAutoCaptureAtRef.current >= 1600) {
+          lastSig.current = sig;
+          armed = false;
+          steadyCount = 0;
+          setStandPill({ label: t('sports.standCaptured'), color: 'var(--type-grass)' });
+          handleCaptureRef.current?.();
+        }
+      } else if (armed) {
+        setStandPill({ label: t('sports.standReady'), color: 'var(--type-grass)' });
+      }
+    }, 250);
+
+    return () => clearInterval(timer);
+  }, [cameraActive, standMode, autoScan, videoRef, buildFramedCanvas, lastSig, t]);
 
   // Background sequential Gemini worker with automatic 429 retry/backoff.
   // Uses processingRef + unmountedRef so appending new items to `queue` never
@@ -525,6 +633,13 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             <input type="checkbox" checked={autoAdd} onChange={(e) => setAutoAdd(e.target.checked)} />
             <span>{t('sports.autoAddHigh')}</span>
           </label>
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-strong)' }}
+            title={t('sports.standModeHint')}
+          >
+            <input type="checkbox" checked={standMode} onChange={(e) => toggleStandMode(e.target.checked)} />
+            <span>{t('sports.standMode')}</span>
+          </label>
           {queue.length > 0 && (
             <span style={{
               display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
@@ -761,7 +876,24 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                   </button>
                 )}
 
-                {autoScan && <AutoStatePill store={autoStateStore} onRearm={rearmFromPill} />}
+                {autoScan && !standMode && <AutoStatePill store={autoStateStore} onRearm={rearmFromPill} />}
+                {autoScan && standMode && standPill && (
+                  <button
+                    type="button"
+                    onClick={() => { lastCapturedSigRef.current = null; }}
+                    title={t('sports.standModeHint')}
+                    style={{
+                      position: 'absolute', top: '0.75rem', left: '0.75rem', zIndex: 12,
+                      display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                      padding: '0.28rem 0.65rem', borderRadius: '999px',
+                      background: 'rgba(15, 23, 42, 0.82)', border: '1px solid rgba(255,255,255,0.14)',
+                      color: '#fff', fontSize: '0.76rem', fontWeight: 600, cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: standPill.color }} />
+                    <span>{standPill.label}</span>
+                  </button>
+                )}
                 {scanFlash === 'capture' && <div className="scan-flash" />}
 
                 <div className="camera-overlay">
@@ -778,7 +910,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                       transform: `translate(${guide.guideOffset.x}px, ${guide.guideOffset.y}px) rotate(${guide.guideAngle}deg) scale(${guide.guideScale})`,
                     }}
                   >
-                    <DetectOutline store={detectQuadStore} />
+                    {!standMode && <DetectOutline store={detectQuadStore} />}
                   </div>
                 </div>
               </div>
