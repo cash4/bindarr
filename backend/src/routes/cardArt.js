@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const cardArt = require('../cardArt');
+const { cardsightFetch } = require('../utils/cardsightRateLimit');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
 const { sendFileAt } = require('../utils/sendFileAt');
 
@@ -46,10 +47,14 @@ router.get('/cardsight/:csId.jpg', async (req, res) => {
 
   const baseUrl = String(process.env.CARDSIGHT_BASE_URL || CARDSIGHT_DEFAULT_BASE).trim().replace(/\/+$/, '');
   try {
-    const upstream = await fetch(`${baseUrl}/v1/images/cards/${encodeURIComponent(csId)}?format=raw`, {
-      headers: { 'X-API-Key': apiKey },
-      signal: AbortSignal.timeout(10000),
-    });
+    const upstream = await cardsightFetch(
+      `${baseUrl}/v1/images/cards/${encodeURIComponent(csId)}?format=raw`,
+      {
+        headers: { 'X-API-Key': apiKey },
+        signal: AbortSignal.timeout(15000),
+      },
+      { priority: 'low', maxRetries: 1 }
+    );
     if (!upstream.ok) {
       if (upstream.status !== 404) {
         console.warn(`CardSight image proxy HTTP ${upstream.status} for ${csId}; using fallback photo`);

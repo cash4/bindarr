@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const express = require('express');
 const db = require('../db');
 const cardArt = require('../cardArt');
+const { cardsightFetch: sharedCardsightFetch } = require('../utils/cardsightRateLimit');
 const { readQuantity } = require('../utils/requestBounds');
 const { CONDITIONS, PRINTINGS, GRADERS } = require('./collection/shared');
 
@@ -263,7 +264,7 @@ async function fetchCardSightPriceById({ cardId, parallelId, grader, grade, apiK
   if (UUID_RE.test(String(parallelId || ''))) qs.set('parallel_id', parallelId);
 
   try {
-    const resp = await fetchImpl(`${baseUrl}/v1/pricing/${encodeURIComponent(cardId)}?${qs.toString()}`, {
+    const resp = await cardsightFetch(`${baseUrl}/v1/pricing/${encodeURIComponent(cardId)}?${qs.toString()}`, {
       headers: { 'X-API-Key': apiKey },
       signal: AbortSignal.timeout(12000),
     });
@@ -315,7 +316,7 @@ async function lookupCardSightPrice({ cardsightId, parallelId, player, year, bra
     if (year && /^\d{4}/.test(year)) catQs.set('year', year.slice(0, 4));
     const seg = CARDSIGHT_SEGMENTS[String(sport || '').toLowerCase()];
     if (seg) catQs.set('segment', seg);
-    const catResp = await fetchImpl(`${baseUrl}/v1/catalog/search?${catQs.toString()}`, {
+    const catResp = await cardsightFetch(`${baseUrl}/v1/catalog/search?${catQs.toString()}`, {
       headers: { 'X-API-Key': apiKey },
       signal: AbortSignal.timeout(12000),
     });
@@ -343,7 +344,7 @@ async function lookupCardSightPrice({ cardsightId, parallelId, player, year, bra
   // 3. Fallback: /v1/pricing/search by listing title
   try {
     const pQs = new URLSearchParams({ q, limit: '20' });
-    const pResp = await fetchImpl(`${baseUrl}/v1/pricing/search?${pQs.toString()}`, {
+    const pResp = await cardsightFetch(`${baseUrl}/v1/pricing/search?${pQs.toString()}`, {
       headers: { 'X-API-Key': apiKey },
       signal: AbortSignal.timeout(12000),
     });
@@ -366,7 +367,7 @@ async function identifyWithCardSight({ front, sport, apiKey }) {
   const url = `${baseUrl}/v1/identify/card`;
 
   try {
-    const upstream = await fetchImpl(url, {
+    const upstream = await cardsightFetch(url, {
       method: 'POST',
       headers: {
         'X-API-Key': apiKey,
@@ -1220,28 +1221,10 @@ function formatCardsightSetName({ year, releaseName, setName }) {
   return parts.join(' ').slice(0, 140) || sub || rel || 'Sports Set';
 }
 
-// CardSight enforces a 4 requests/second rate limit. Pace multi-request calls
-// (set search, paginated checklist fetch, bulk pricing) to ~3.3 req/s and
-// transparently retry HTTP 429 responses after the server's backoff window.
-let lastCardsightReqAt = 0;
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-async function cardsightFetch(url, options, { maxRetries = 3 } = {}) {
-  const isMock = fetchImpl !== globalThis.fetch;
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    if (!isMock) {
-      const waitMs = 300 - (Date.now() - lastCardsightReqAt);
-      if (waitMs > 0) await sleep(waitMs);
-      lastCardsightReqAt = Date.now();
-    }
-    const resp = await fetchImpl(url, options);
-    if (resp.status !== 429 || attempt === maxRetries) return resp;
-    const retryAfterSec = Number(resp.headers?.get?.('retry-after'));
-    const delayMs = isMock
-      ? 5
-      : (Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 + 150 : 1200 * (attempt + 1));
-    await sleep(delayMs);
-  }
-  return fetchImpl(url, options);
+// Route all CardSight API calls through the shared process-wide rate limiter
+// (high priority, ahead of cardArt.js thumbnail proxies).
+function cardsightFetch(url, options, { maxRetries = 4 } = {}) {
+  return sharedCardsightFetch(url, options, { fetchFn: fetchImpl, priority: 'high', maxRetries });
 }
 
 // Search CardSight's catalog for sets (and releases -> sets) to import as Browse checklists.
