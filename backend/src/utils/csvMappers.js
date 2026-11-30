@@ -214,7 +214,9 @@ function parseDecklistLine(line) {
   // The longest card name is under 150 characters. Bounding the line bounds the
   // backtracking of the patterns above on a pasted wall of text.
   if (String(line ?? '').length > 500) return null;
-  const match = String(line ?? '').match(/^\s*(\d+)x?\s+(.+?)\s*$/i);
+  // Normalize curly apostrophes/quotes (Pokemon.com exports U+2019 in "Lillie’s", "Boss’s").
+  const normalizedLine = String(line ?? '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+  const match = normalizedLine.match(/^\s*(\d+)x?\s+(.+?)\s*$/i);
   if (!match) return null;
   let rest = match[2];
   let set_code;

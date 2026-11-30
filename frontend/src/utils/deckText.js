@@ -68,7 +68,7 @@ const XMAGE = new RegExp(String.raw`\[([A-Za-z0-9]{2,6}):(${NUMBER})\]`);
 const PAREN = new RegExp(String.raw`^(.*?)\s*\(([A-Za-z0-9]{2,6})\)(?:\s+#?(${NUMBER}))?(?:\s+(foil|etched))?$`, 'i');
 // PTCGL "name SETCODE number", anchored on BOTH ends so it never eats a name that
 // legitimately ends in an uppercase token ("Pikachu V", "Mewtwo GX").
-const PTCGL = /^(.+?)\s+([A-Z]{2,4})\s+(\d+[a-zA-Z]?)$/;
+const PTCGL = /^(.+?)\s+([A-Z][A-Z0-9-]{1,6})\s+#?([A-Za-z]{0,3}\d+[a-zA-Z]?(?:\/\d+)?)$/;
 
 // Pull {qty, name} out of one decklist line, plus the printing when the line names
 // one: `set`, `number` and `foil` are only present when the line said so.
@@ -82,7 +82,8 @@ export function parseDeckLine(line) {
   // The longest card name is under 150 characters. Bounding the line bounds the
   // backtracking of the patterns above on a pasted wall of text.
   if (String(line).length > 500) return null;
-  const m = String(line).trim().match(/^(\d+)x?\s+(.+)$/i);
+  const normalized = String(line).replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim();
+  const m = normalized.match(/^(\d+)x?\s+(.+)$/i);
   if (!m) return null;
   const qty = parseInt(m[1], 10);
   let rest = m[2];

@@ -31,27 +31,65 @@ function deckQuantity(raw) {
 // One query per kind of lookup for the whole list, not one per line: matching a
 // lower-cased name cannot use an index, so every line was a scan of card_cache —
 // 8 ms a line at 20,000 cached cards.
-async function resolveDecklistLines(text, game) {
-  // The name without the set code, collector number and *F* marker an MTG Arena
-  // or Moxfield line carries: with them it matched no card.
-  const lines = text.split('\n').map(parseDecklistLine).filter(p => p && p.quantity > 0);
-  // Lower-cased the way SQLite's LOWER() does it: ASCII letters only.
+// PTCGL / Pokemon.com 3-letter set codes -> TCGdex & pokemontcg.io set_ids.
+// TCGdex's /v2/en/sets brief leaves sets.ptcgo_code blank, so without this
+// table a Pokemon.com decklist ("Mega Lucario ex MEG 77", "Surfer SSP 187")
+// cannot map its set code to me01 / sv08.
+const PTCGL_SET_ALIASES = {
+  // Mega Evolution
+  meg: ['me01', 'me1'], pfl: ['me02', 'me2'], asc: ['me02.5', 'me2pt5'], mep: ['mep'],
+  // Scarlet & Violet
+  svi: ['sv01', 'sv1'], pal: ['sv02', 'sv2'], obf: ['sv03', 'sv3'], mew: ['sv03.5', 'sv3pt5'],
+  par: ['sv04', 'sv4'], paf: ['sv04.5', 'sv4pt5'], tef: ['sv05', 'sv5'], twm: ['sv06', 'sv6'],
+  sfa: ['sv06.5', 'sv6pt5'], scr: ['sv07', 'sv7'], ssp: ['sv08', 'sv8'], pre: ['sv08.5', 'sv8pt5'],
+  jtg: ['sv09', 'sv9'], dri: ['sv10'], blk: ['sv10.5b', 'sv10pt5b'], wht: ['sv10.5w', 'sv10pt5w'],
+  svp: ['svp'], sve: ['sve'],
+  // Sword & Shield
+  ssh: ['swsh1'], rcl: ['swsh2'], daa: ['swsh3'], cpa: ['swsh3.5', 'swsh35'],
+  viv: ['swsh4'], shf: ['swsh4.5', 'swsh45'], bst: ['swsh5'], cre: ['swsh6'],
+  evs: ['swsh7'], cel: ['cel25'], fst: ['swsh8'], brs: ['swsh9'],
+  asr: ['swsh10'], pgo: ['swsh10.5', 'pgo'], lor: ['swsh11'], sit: ['swsh12'],
+  crz: ['swsh12.5', 'swsh12pt5'], 'pr-sw': ['swshp'],
+};
+
+async function resolveDecklistDetailed(text, game) {
+  const lines = String(text || '').split('\n').map(parseDecklistLine).filter(p => p && p.quantity > 0);
+  if (!lines.length) return [];
   const lower = (v) => String(v || '').replace(/[A-Z]/g, c => c.toLowerCase());
   const CHUNK = 300;
 
-  // Map set codes & PTCGO codes (e.g. OBF -> sv3, SV08 -> sv8) to canonical set_ids.
+  // Map set codes & PTCGO/PTCGL codes to canonical set_ids present in `sets`.
   const setAlias = new Map();
+  const knownSetIds = new Set();
   const gameSets = await db.all(`SELECT id, ptcgo_code FROM sets WHERE game = ?`, [game]);
   for (const s of gameSets) {
     const idLow = lower(s.id);
+    knownSetIds.add(idLow);
     setAlias.set(idLow, idLow);
     const bare = idLow.replace(/^[a-z]+-/, '');
     if (bare && bare !== idLow && !setAlias.has(bare)) setAlias.set(bare, idLow);
     if (s.ptcgo_code) setAlias.set(lower(s.ptcgo_code), idLow);
   }
+  if (game === 'pokemon') {
+    for (const [code, candidates] of Object.entries(PTCGL_SET_ALIASES)) {
+      if (setAlias.has(code)) continue;
+      const present = candidates.find(c => knownSetIds.has(c));
+      setAlias.set(code, present || candidates[0]);
+    }
+  }
   const canonicalSet = (code) => {
     const k = lower(code);
     return setAlias.get(k) || k;
+  };
+  const candidateSetsFor = (code) => {
+    const k = lower(code);
+    const out = [canonicalSet(k)];
+    if (game === 'pokemon' && PTCGL_SET_ALIASES[k]) {
+      for (const c of PTCGL_SET_ALIASES[k]) {
+        if (!out.includes(c)) out.push(c);
+      }
+    }
+    return out;
   };
 
   const byPrinting = new Map();
@@ -59,7 +97,8 @@ async function resolveDecklistLines(text, game) {
     for (let i = 0; i < setIds.length; i += CHUNK) {
       const part = setIds.slice(i, i + CHUNK);
       const rows = await db.all(
-        `SELECT id, LOWER(set_id) AS set_key, number FROM card_cache
+        `SELECT id, name, set_id, set_name, number, image_url, LOWER(set_id) AS set_key
+           FROM card_cache
           WHERE game = ? AND LOWER(set_id) IN (${part.map(() => '?').join(', ')})
           ORDER BY language = 'English' DESC, rowid`,
         [game, ...part]
@@ -68,32 +107,37 @@ async function resolveDecklistLines(text, game) {
         const nk = numberKey(r.number);
         const exactKey = JSON.stringify([r.set_key, String(r.number || '').toLowerCase()]);
         const normKey = JSON.stringify([r.set_key, nk]);
-        if (!byPrinting.has(exactKey)) byPrinting.set(exactKey, r.id);
-        if (nk && !byPrinting.has(normKey)) byPrinting.set(normKey, r.id);
+        if (!byPrinting.has(exactKey)) byPrinting.set(exactKey, r);
+        if (nk && !byPrinting.has(normKey)) byPrinting.set(normKey, r);
       }
     }
   };
 
+  const findPrinting = (setCode, num) => {
+    if (!setCode || !num) return null;
+    const numLow = String(num).toLowerCase();
+    const numNorm = numberKey(num);
+    for (const sk of candidateSetsFor(setCode)) {
+      const hit = byPrinting.get(JSON.stringify([sk, numLow]))
+        || (numNorm ? byPrinting.get(JSON.stringify([sk, numNorm])) : null);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
   const requestedSets = [...new Set(
-    lines.filter(p => p.set_code && p.collector_number).map(p => canonicalSet(p.set_code))
+    lines.filter(p => p.set_code && p.collector_number).flatMap(p => candidateSetsFor(p.set_code))
   )];
   if (requestedSets.length) {
     await loadCachedSetRows(requestedSets);
-    // If any requested set+number isn't cached yet, hydrate that set from its
-    // provider (best-effort) so exact printings resolve instead of falling back.
     if (setListing.supports(game)) {
       const missingSets = [...new Set(
         lines
-          .filter(p => p.set_code && p.collector_number)
-          .filter(p => {
-            const sk = canonicalSet(p.set_code);
-            return !byPrinting.has(JSON.stringify([sk, String(p.collector_number).toLowerCase()]))
-              && !byPrinting.has(JSON.stringify([sk, numberKey(p.collector_number)]));
-          })
+          .filter(p => p.set_code && p.collector_number && !findPrinting(p.set_code, p.collector_number))
           .map(p => canonicalSet(p.set_code))
       )];
       if (missingSets.length) {
-        for (const sid of missingSets.slice(0, 10)) {
+        for (const sid of missingSets.slice(0, 12)) {
           await setListing.getListing(game, sid, 'en').catch(() => null);
         }
         await loadCachedSetRows(missingSets);
@@ -101,29 +145,49 @@ async function resolveDecklistLines(text, game) {
     }
   }
 
+  // Name fallback candidates: exact name, subtitle-stripped ("Boss's Orders (Ghetsis)" -> "Boss's Orders"),
+  // and "Basic Fighting Energy" -> "Fighting Energy".
+  const nameVariants = (raw) => {
+    const base = lower(raw);
+    const out = [base];
+    const noSub = base.replace(/\s*\([^)]+\)\s*$/, '').trim();
+    if (noSub && noSub !== base) out.push(noSub);
+    const noBasic = base.replace(/^basic\s+/, '').trim();
+    if (noBasic && noBasic !== base) out.push(noBasic);
+    return out;
+  };
   const byName = new Map();
-  const names = [...new Set(lines.map(p => lower(p.name)).filter(Boolean))];
+  const names = [...new Set(lines.flatMap(p => nameVariants(p.name)).filter(Boolean))];
   for (let i = 0; i < names.length; i += CHUNK) {
     const part = names.slice(i, i + CHUNK);
     const rows = await db.all(
-      `SELECT id, LOWER(name) AS name_key FROM card_cache
+      `SELECT id, name, set_id, set_name, number, image_url, LOWER(name) AS name_key
+         FROM card_cache
         WHERE game = ? AND LOWER(name) IN (${part.map(() => '?').join(', ')})
-        ORDER BY rowid`,
+        ORDER BY language = 'English' DESC, rowid`,
       [game, ...part]
     );
-    for (const r of rows) if (!byName.has(r.name_key)) byName.set(r.name_key, r.id);
+    for (const r of rows) if (!byName.has(r.name_key)) byName.set(r.name_key, r);
   }
-  const out = [];
-  for (const p of lines) {
-    const sk = p.set_code ? canonicalSet(p.set_code) : null;
-    const printing = sk && p.collector_number
-      ? (byPrinting.get(JSON.stringify([sk, String(p.collector_number).toLowerCase()]))
-        || byPrinting.get(JSON.stringify([sk, numberKey(p.collector_number)])))
-      : null;
-    const cardId = printing || byName.get(lower(p.name));
-    if (cardId) out.push([cardId, p.quantity]);
-  }
-  return out;
+
+  return lines.map(p => {
+    const printing = findPrinting(p.set_code, p.collector_number);
+    let named = null;
+    if (!printing) {
+      for (const nv of nameVariants(p.name)) {
+        if (byName.has(nv)) { named = byName.get(nv); break; }
+      }
+    }
+    return {
+      parsed: p,
+      card: printing || named || null,
+    };
+  });
+}
+
+async function resolveDecklistLines(text, game) {
+  const resolved = await resolveDecklistDetailed(text, game);
+  return resolved.filter(r => r.card).map(r => [r.card.id, r.parsed.quantity]);
 }
 
 // An allocation refusal carries its own status (and, for a short checkout, the
@@ -528,6 +592,77 @@ router.put('/:id/return', async (req, res) => {
     res.json({ message: 'Deck returned to storage successfully' });
   } catch (error) {
     sendAllocationError(res, error, 'Failed to return deck');
+  }
+});
+
+// Resolve a pasted decklist (set code + collector number + name fallback) against
+// the deck's game and the user's collection so DeckImportDialog gets exact printings
+// and accurate owned counts in one round-trip.
+router.post('/:id/resolve-import', async (req, res) => {
+  const { text = '' } = req.body || {};
+  if (!String(text).trim()) return res.status(400).json({ error: 'Decklist text is required' });
+  try {
+    const deck = await db.get(
+      `SELECT id, game, any_printing FROM decks WHERE id = ? AND user_id = ?`,
+      [req.params.id, req.user.id]
+    );
+    if (!deck) return res.status(404).json({ error: 'Deck not found or unauthorized' });
+
+    const resolved = await resolveDecklistDetailed(String(text), deck.game || 'pokemon');
+    const deckCards = await db.all(`SELECT card_id, quantity FROM deck_cards WHERE deck_id = ?`, [deck.id]);
+    const inDeckMap = new Map(deckCards.map(r => [r.card_id, r.quantity]));
+
+    // Compute owned quantity per resolved card (exact card_id, or by name when any_printing is enabled).
+    const cardIds = [...new Set(resolved.filter(r => r.card).map(r => r.card.id))];
+    const ownedByCardId = new Map();
+    const ownedByName = new Map();
+    if (cardIds.length) {
+      const exactRows = await db.all(
+        `SELECT card_id, SUM(quantity) AS qty FROM collection
+          WHERE user_id = ? AND list_type = 'collection' AND card_id IN (${cardIds.map(() => '?').join(', ')})
+          GROUP BY card_id`,
+        [req.user.id, ...cardIds]
+      );
+      for (const r of exactRows) ownedByCardId.set(r.card_id, Number(r.qty) || 0);
+
+      if (deck.any_printing) {
+        const names = [...new Set(resolved.filter(r => r.card).map(r => String(r.card.name || '').toLowerCase()))];
+        const nameRows = await db.all(
+          `SELECT LOWER(cc.name) AS name_key, SUM(c.quantity) AS qty
+             FROM collection c JOIN card_cache cc ON cc.id = c.card_id
+            WHERE c.user_id = ? AND c.list_type = 'collection' AND cc.game = ?
+              AND LOWER(cc.name) IN (${names.map(() => '?').join(', ')})
+            GROUP BY LOWER(cc.name)`,
+          [req.user.id, deck.game || 'pokemon', ...names]
+        );
+        for (const r of nameRows) ownedByName.set(r.name_key, Number(r.qty) || 0);
+      }
+    }
+
+    const items = resolved.map(({ parsed, card }) => {
+      const ownedQty = card
+        ? (deck.any_printing
+          ? (ownedByName.get(String(card.name || '').toLowerCase()) || 0)
+          : (ownedByCardId.get(card.id) || 0))
+        : 0;
+      const inDeckQty = card ? (inDeckMap.get(card.id) || 0) : 0;
+      const requestedQty = parsed.quantity;
+      return {
+        rawName: parsed.name,
+        setCode: parsed.set_code || null,
+        collectorNumber: parsed.collector_number || null,
+        requestedQty,
+        ownedQty,
+        inDeckQty,
+        card,
+        status: ownedQty >= requestedQty ? 'full' : ownedQty > 0 ? 'partial' : 'missing',
+      };
+    });
+
+    res.json({ items });
+  } catch (error) {
+    console.error('Deck import resolve failed:', error);
+    res.status(500).json({ error: 'Failed to resolve decklist' });
   }
 });
 

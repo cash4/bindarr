@@ -1,112 +1,76 @@
 import { X } from 'lucide-react';
 import Modal from '../Modal';
-import { parseDeckLine, pickDeckLineCard } from '../../utils/deckText';
 import { useT } from '../../utils/i18n';
 
-// The import dialog: a pasted decklist, compared against the collection, then the
-// owned cards added to the open deck. The text and comparison live in DeckBuilder,
-// so closing the dialog keeps what was pasted.
+// The import dialog: a pasted decklist, resolved server-side by set code +
+// collector number (with name fallback) and compared against the collection,
+// then the owned cards added to the open deck.
 export default function DeckImportDialog({
   activeDeck, importText, setImportText, importComparison, setImportComparison,
   comparingImport, setComparingImport, setShowImportModal, showToast, loadDeckDetails,
 }) {
   const { t } = useT();
 
+  const resolveDecklist = async () => {
+    const res = await fetch(`/api/decks/${activeDeck.id}/resolve-import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: importText }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || t('deck.errNoMatches'));
+    return Array.isArray(body.items) ? body.items : [];
+  };
+
   const handleCompareImport = async () => {
     if (!importText.trim() || !activeDeck) return;
     setComparingImport(true);
-    const lines = importText.split('\n').map(l => l.trim()).filter(Boolean);
-    const results = [];
-
-    for (const line of lines) {
-      const parsed = parseDeckLine(line);
-      if (!parsed || parsed.qty < 1) continue;
-      const { qty, name: rawName } = parsed;
-
-      try {
-        const res = await fetch(`/api/search?name=${encodeURIComponent(rawName)}&scope=collection&game=${activeDeck.game || 'pokemon'}`);
-        if (res.ok) {
-          const cards = await res.json();
-          if (cards.length > 0) {
-            const card = pickDeckLineCard(cards, parsed);
-            const owned = card.owned_qty || 0;
-            const inDeck = activeDeck.cards.find(c => c.id === card.id)?.quantity || 0;
-            results.push({
-              rawName,
-              requestedQty: qty,
-              ownedQty: owned,
-              inDeckQty: inDeck,
-              card: card,
-              status: owned >= qty ? 'full' : owned > 0 ? 'partial' : 'missing'
-            });
-          } else {
-            results.push({
-              rawName,
-              requestedQty: qty,
-              ownedQty: 0,
-              inDeckQty: 0,
-              card: null,
-              status: 'missing'
-            });
-          }
-        }
-      } catch (err) {
-        console.error(err);
-      }
+    try {
+      const results = await resolveDecklist();
+      setImportComparison(results);
+    } catch (err) {
+      console.error(err);
+      showToast(err.message || t('deck.errNoMatches'));
+    } finally {
+      setComparingImport(false);
     }
-    setImportComparison(results);
-    setComparingImport(false);
   };
 
   const handleImportDeck = async () => {
     if (!activeDeck) return;
-    const itemsToImport = importComparison
-      ? importComparison.filter(item => item.card && item.ownedQty > 0)
-      : [];
-
-    if (itemsToImport.length === 0 && !importText.trim()) return;
+    let items = importComparison;
+    if (!items) {
+      if (!importText.trim()) return;
+      setComparingImport(true);
+      try {
+        items = await resolveDecklist();
+      } catch (err) {
+        showToast(err.message || t('deck.errNoMatches'));
+        setComparingImport(false);
+        return;
+      }
+      setComparingImport(false);
+    }
+    const itemsToImport = items.filter(item => item.card && item.ownedQty > 0);
+    if (itemsToImport.length === 0) {
+      showToast(t('deck.errNoMatches'));
+      return;
+    }
 
     // Counts only the adds the server took: a card the deck's rules refuse (a
     // copy limit, another game) answers 400, and is not "imported".
     let addedCount = 0;
-
-    if (importComparison) {
-      for (const item of itemsToImport) {
-        try {
-          const addQty = Math.min(item.requestedQty, item.ownedQty);
-          const added = await fetch(`/api/decks/${activeDeck.id}/cards`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ card_id: item.card.id, quantity: addQty })
-          });
-          if (added.ok) addedCount++;
-        } catch (err) {
-          console.error(err);
-        }
-      }
-    } else {
-      const lines = importText.split('\n').map(l => l.trim()).filter(Boolean);
-      for (const line of lines) {
-        const parsed = parseDeckLine(line);
-        if (!parsed || parsed.qty < 1) continue;
-        const { qty, name: rawName } = parsed;
-
-        try {
-          const res = await fetch(`/api/search?name=${encodeURIComponent(rawName)}&scope=collection&game=${activeDeck.game || 'pokemon'}`);
-          if (res.ok) {
-            const cards = await res.json();
-            if (cards.length > 0) {
-              const added = await fetch(`/api/decks/${activeDeck.id}/cards`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ card_id: pickDeckLineCard(cards, parsed).id, quantity: qty })
-              });
-              if (added.ok) addedCount++;
-            }
-          }
-        } catch (err) {
-          console.error(err);
-        }
+    for (const item of itemsToImport) {
+      try {
+        const addQty = Math.min(item.requestedQty, item.ownedQty);
+        const added = await fetch(`/api/decks/${activeDeck.id}/cards`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ card_id: item.card.id, quantity: addQty })
+        });
+        if (added.ok) addedCount++;
+      } catch (err) {
+        console.error(err);
       }
     }
 
@@ -155,7 +119,16 @@ export default function DeckImportDialog({
             <div style={{ background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-glass)', borderRadius: 'var(--radius-sm)', padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.4rem', maxHeight: '180px', overflowY: 'auto' }}>
               {importComparison.map((item, idx) => (
                 <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem', padding: '0.25rem 0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
-                  <span style={{ color: 'var(--text-strong)', fontWeight: 600 }}>{item.rawName}</span>
+                  <span style={{ color: 'var(--text-strong)', fontWeight: 600 }}>
+                    {item.card ? item.card.name : item.rawName}
+                    {(item.setCode || item.card?.set_id) && (
+                      <span style={{ fontWeight: 400, color: 'var(--text-muted)', marginLeft: '0.35rem', fontSize: '0.68rem' }}>
+                        {item.card
+                          ? `${String(item.card.set_id || '').toUpperCase()} #${item.card.number || ''}`
+                          : `${item.setCode}${item.collectorNumber ? ` #${item.collectorNumber}` : ''}`}
+                      </span>
+                    )}
+                  </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <span style={{ color: 'var(--text-secondary)' }}>{t('deck.reqQuantity', { count: item.requestedQty })}</span>
                     <span style={{
