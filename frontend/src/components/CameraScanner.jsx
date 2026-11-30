@@ -343,10 +343,10 @@ function CameraScanner({ onAddSuccess, showToast }) {
         if (profile.countdown === 0 || veryHighConfidence) {
           autoAddCard(matches[0]);
         } else {
-          // Borderline match: show a brief countdown so the user can cancel,
-          // edit, or pick an alternative printing, otherwise auto-add.
+          // Borderline match: hold open until the user confirms, edits,
+          // picks an alternative printing, or cancels.
           flow.setAutoAddTargetCard(matches[0]);
-          flow.setAutoAddCountdown(profile.countdown);
+          flow.setAutoAddCountdown(null);
         }
         setScanMatches([]);
       } else {
