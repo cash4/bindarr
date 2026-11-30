@@ -798,6 +798,7 @@
   "deck.buylistOpened": "Opened TCGplayer Mass Entry with the cards you still need.",
   "deck.imported.one": "Imported {count} card into deck!",
   "deck.imported.other": "Imported {count} cards into deck!",
+  "deck.importedWithSkipped": "Imported {count} cards ({skipped} skipped: {reason})",
   "deck.errLoadDecks": "Error loading decks.",
   "deck.errCreate": "Failed to create deck.",
   "deck.errCreateGeneric": "Error creating deck.",

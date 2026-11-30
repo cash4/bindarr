@@ -167,17 +167,37 @@ async function resolveDecklistDetailed(text, game) {
     return out;
   };
   const byName = new Map();
+  const loadCachedNames = async (nameList) => {
+    for (let i = 0; i < nameList.length; i += CHUNK) {
+      const part = nameList.slice(i, i + CHUNK);
+      const rows = await db.all(
+        `SELECT id, name, set_id, set_name, number, image_url, LOWER(name) AS name_key
+           FROM card_cache
+          WHERE game = ? AND LOWER(name) IN (${part.map(() => '?').join(', ')})
+          ORDER BY rowid`,
+        [game, ...part]
+      );
+      for (const r of rows) if (!byName.has(r.name_key)) byName.set(r.name_key, r);
+    }
+  };
   const names = [...new Set(lines.flatMap(p => nameVariants(p.name)).filter(Boolean))];
-  for (let i = 0; i < names.length; i += CHUNK) {
-    const part = names.slice(i, i + CHUNK);
-    const rows = await db.all(
-      `SELECT id, name, set_id, set_name, number, image_url, LOWER(name) AS name_key
-         FROM card_cache
-        WHERE game = ? AND LOWER(name) IN (${part.map(() => '?').join(', ')})
-        ORDER BY rowid`,
-      [game, ...part]
-    );
-    for (const r of rows) if (!byName.has(r.name_key)) byName.set(r.name_key, r);
+  await loadCachedNames(names);
+
+  // For MTG, if any lines still didn't match by exact printing or cached name
+  // (e.g. a set/collector-number mismatch or uncached name-only line), fetch by
+  // exact name from Scryfall in one batch so basic lands and cards never drop.
+  if (game === 'mtg') {
+    const unresolvedByName = lines.filter(p => !findPrinting(p.set_code, p.collector_number)
+      && !nameVariants(p.name).some(nv => byName.has(nv)));
+    if (unresolvedByName.length) {
+      const fetchedByName = await scryfallApi.bulkFetchByIdentifier(
+        unresolvedByName.map(p => ({ name: p.name }))
+      ).catch(() => null);
+      if (fetchedByName && Array.isArray(fetchedByName.cards) && fetchedByName.cards.length) {
+        await scryfallApi.cacheCards(fetchedByName.cards).catch(() => null);
+        await loadCachedNames([...new Set(unresolvedByName.flatMap(p => nameVariants(p.name)).filter(Boolean))]);
+      }
+    }
   }
 
   return lines.map(p => {
@@ -710,13 +730,13 @@ router.post('/:id/import', async (req, res) => {
     const skipped = [];
     await db.withTransaction(async () => {
       for (const [cardId, qty] of aggregated.entries()) {
-        const card = await db.get(`SELECT id, game FROM card_cache WHERE id = ?`, [cardId]);
+        const card = await db.get(`SELECT id, name, game FROM card_cache WHERE id = ?`, [cardId]);
         if (!card) {
           skipped.push({ card_id: cardId, error: 'Card not found' });
           continue;
         }
         if ((card.game || 'pokemon') !== deckGame) {
-          skipped.push({ card_id: cardId, error: 'Card belongs to another game' });
+          skipped.push({ card_id: cardId, name: card.name, error: 'Card belongs to another game' });
           continue;
         }
         const check = await validateDeckAddition({
@@ -727,7 +747,7 @@ router.post('/:id/import', async (req, res) => {
           allowUnowned,
         });
         if (!check.ok) {
-          skipped.push({ card_id: cardId, error: check.error });
+          skipped.push({ card_id: cardId, name: card.name, error: check.error });
           continue;
         }
         await db.run(

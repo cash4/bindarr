@@ -39,12 +39,14 @@ const BASIC_LAND_NAMES = new Set(['Plains', 'Island', 'Swamp', 'Mountain', 'Fore
 // Basic is a supertype, printed only on basic lands ("Basic Land — Forest",
 // "Basic Snow Land — Island"). A basic land TYPE is not enough: Breeding Pool and
 // Tropical Island are both "Land — Forest Island", and both are four-ofs.
+// Canonical basic land names (Plains, Island, Swamp, Mountain, Forest, Wastes,
+// Snow-Covered ...) are globally unique in Magic and always basic lands even if
+// a cached row has an incomplete or localized type line.
 export function isBasicLand(card) {
   if (!card) return false;
+  if (BASIC_LAND_NAMES.has(String(card.name || '').trim())) return true;
   const words = typeWords(card);
-  if (words.length) return words.includes('Basic') && (words.includes('Land') || card.supertype === 'Land');
-  // A row cached without its type line: only the basics' own names can say.
-  return BASIC_LAND_NAMES.has(String(card.name || ''));
+  return words.includes('Basic') && (words.includes('Land') || card.supertype === 'Land');
 }
 
 const BASIC_ENERGY_NAME_RE = /^(?:basic\s+)?(?:grass|fire|water|lightning|psychic|fighting|darkness|metal|fairy|dragon|colorless)\s+energy(?:\s*[-–—]\s*\S+)?$/i;

@@ -97,14 +97,20 @@ export default function DeckImportDialog({
         return;
       }
       const addedCount = Number(body.imported) || 0;
+      const skippedList = Array.isArray(body.skipped) ? body.skipped : [];
       if (addedCount > 0) {
-        showToast(t('deck.imported', { count: addedCount }));
+        if (skippedList.length > 0) {
+          const reason = skippedList[0]?.error || '';
+          showToast(t('deck.importedWithSkipped', { count: addedCount, skipped: skippedList.length, reason }));
+        } else {
+          showToast(t('deck.imported', { count: addedCount }));
+        }
         await loadDeckDetails(activeDeck.id);
         setImportText('');
         setImportComparison(null);
         setShowImportModal(false);
       } else {
-        showToast(body.skipped?.[0]?.error || t('deck.errNoMatches'));
+        showToast(skippedList[0]?.error || t('deck.errNoMatches'));
       }
     } catch (err) {
       console.error(err);
