@@ -1140,32 +1140,82 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                           })}
                         </div>
                       )}
-                      {variantView && !isSplitExtra && card.variants.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '0.2rem' }}>
-                          {card.variants.map(v => {
-                            const pLabel = printingLabel(t, v.printing, card.game);
-                            return (
-                              <button
-                                key={v.printing}
-                                type="button"
+                      {variantView && !isSplitExtra && (() => {
+                        const ownedMap = card.owned_printings || {};
+                        const tilePills = card.variants.length > 0
+                          ? card.variants
+                          : gamePrintings.slice(0, 2).map(p => ({
+                              printing: p.value,
+                              owned: Number(ownedMap[p.value] || 0),
+                            }));
+                        const pillSet = new Set(tilePills.map(v => v.printing.toLowerCase()));
+                        const extraFinishOptions = [];
+                        for (const p of gamePrintings) {
+                          if (!pillSet.has(p.value.toLowerCase())) {
+                            pillSet.add(p.value.toLowerCase());
+                            extraFinishOptions.push({ value: p.value, label: printingLabel(t, p.value, data.game) });
+                          }
+                        }
+                        for (const par of (card.parallels || [])) {
+                          const label = par.numberedTo ? `${par.name} /${par.numberedTo}` : par.name;
+                          if (!pillSet.has(label.toLowerCase())) {
+                            pillSet.add(label.toLowerCase());
+                            extraFinishOptions.push({ value: label, label });
+                          }
+                        }
+                        return (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '3px', marginTop: '0.25rem' }}>
+                            {tilePills.map(v => {
+                              const pLabel = printingLabel(t, v.printing, data.game);
+                              return (
+                                <button
+                                  key={v.printing}
+                                  type="button"
+                                  disabled={addingIds.has(card.id)}
+                                  onClick={(e) => quickAddCard(card, e, v.printing)}
+                                  onKeyDown={(e) => e.stopPropagation()}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  title={`${pLabel}${v.owned ? ` × ${v.owned}` : ''} — ${t('sets.addPrintingTitle', { printing: pLabel })}`}
+                                  style={{
+                                    fontSize: '0.55rem', fontWeight: 800, padding: '1px 4px', borderRadius: '3px', cursor: 'pointer', lineHeight: 1.2,
+                                    ...(v.owned > 0
+                                      ? { ...getPrintingBadgeStyle(v.printing, data.game), border: '1px solid transparent' }
+                                      : { background: 'transparent', color: 'var(--text-muted)', border: '1px dashed var(--border-glass-hover)' }),
+                                  }}
+                                >
+                                  {getPrintingBadgeLabel(v.printing, t, data.game) || (data.game === 'sports' ? 'BASE' : t('sets.normalBadge'))}
+                                </button>
+                              );
+                            })}
+                            {extraFinishOptions.length > 0 && (
+                              <select
+                                value=""
                                 disabled={addingIds.has(card.id)}
-                                onClick={(e) => quickAddCard(card, e, v.printing)}
+                                aria-label={t('sets.addFinishShort')}
+                                title={t('sets.addFinishShort')}
+                                onClick={(e) => e.stopPropagation()}
                                 onKeyDown={(e) => e.stopPropagation()}
                                 onPointerDown={(e) => e.stopPropagation()}
-                                title={`${pLabel}${v.owned ? ` × ${v.owned}` : ''} — ${t('sets.addPrintingTitle', { printing: pLabel })}`}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  e.target.value = '';
+                                  if (val) quickAddCard(card, null, val);
+                                }}
                                 style={{
-                                  fontSize: '0.55rem', fontWeight: 800, padding: '1px 4px', borderRadius: '3px', cursor: 'pointer', lineHeight: 1.2,
-                                  ...(v.owned > 0
-                                    ? { ...getPrintingBadgeStyle(v.printing, data.game), border: '1px solid transparent' }
-                                    : { background: 'transparent', color: 'var(--text-muted)', border: '1px dashed var(--border-glass-hover)' }),
+                                  fontSize: '0.55rem', fontWeight: 700, padding: '1px 3px', borderRadius: '3px',
+                                  background: 'var(--bg-secondary)', color: 'var(--text-secondary)',
+                                  border: '1px dashed var(--border-glass-hover)', cursor: 'pointer', maxWidth: '72px',
                                 }}
                               >
-                                {getPrintingBadgeLabel(v.printing, t, data.game) || t('sets.normalBadge')}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
+                                <option value="">{t('sets.addFinishShort')}</option>
+                                {extraFinishOptions.map(opt => (
+                                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 );
