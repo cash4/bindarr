@@ -2,6 +2,7 @@ import { memo } from 'react';
 import Modal from '../Modal';
 import { getCardDisplayName } from '../../utils/langHelper';
 import { useT } from '../../utils/i18n';
+import { useConfirmKey } from '../../utils/a11y';
 
 // The card just auto-added was scanned again: a second copy, or the same one?
 // Moved out of CameraScanner unchanged and memoized.
@@ -10,6 +11,15 @@ function DupConfirmModal({
   resolvedDupIdRef, setDupConfirmCard, autoAddCard, showToast, setAutoScan,
 }) {
   const { t } = useT();
+  const confirmDupAdd = () => {
+    const card = dupConfirmCard;
+    const qty = dupQty;
+    // Mark handled so the same card lingering in frame won't re-prompt.
+    resolvedDupIdRef.current = card.id;
+    setDupConfirmCard(null);
+    autoAddCard(card, qty);
+  };
+  useConfirmKey(true, confirmDupAdd);
   return (
     <Modal
       onClose={dismissDupConfirm}
@@ -50,14 +60,8 @@ function DupConfirmModal({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => {
-              const card = dupConfirmCard;
-              const qty = dupQty;
-              // Mark handled so the same card lingering in frame won't re-prompt.
-              resolvedDupIdRef.current = card.id;
-              setDupConfirmCard(null);
-              autoAddCard(card, qty);
-            }}
+            data-autofocus
+            onClick={confirmDupAdd}
             style={{ width: '100%', fontSize: '0.85rem', padding: '0.55rem 0' }}
           >
             Add {dupQty} more {dupQty === 1 ? 'copy' : 'copies'}

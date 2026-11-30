@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { onActivateKey } from './a11y.js';
+import { onActivateKey, shouldAcceptModalKey } from './a11y.js';
 
 const keyEvent = (key, nested = false) => {
   const el = {};
@@ -31,4 +31,42 @@ test('keys typed in a nested control are not hijacked', () => {
   onActivateKey(() => calls++)(e);
   assert.equal(calls, 0);
   assert.equal(e.prevented, false);
+});
+
+const modalKeyEvent = (key, overrides = {}) => ({
+  key,
+  defaultPrevented: false,
+  repeat: false,
+  ctrlKey: false,
+  metaKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...overrides,
+});
+
+test('shouldAcceptModalKey accepts Enter and Space when focus is on dialog or body', () => {
+  const nonInteractive = { closest: () => null };
+  for (const key of ['Enter', ' ']) {
+    assert.equal(shouldAcceptModalKey(modalKeyEvent(key), null), true, `${key} with null`);
+    assert.equal(shouldAcceptModalKey(modalKeyEvent(key), nonInteractive), true, `${key} with dialog`);
+  }
+});
+
+test('shouldAcceptModalKey leaves Enter and Space to focused interactive controls', () => {
+  const interactive = { closest: () => ({}) };
+  for (const key of ['Enter', ' ']) {
+    assert.equal(shouldAcceptModalKey(modalKeyEvent(key), interactive), false, key);
+  }
+});
+
+test('shouldAcceptModalKey ignores other keys, repeats, modifiers, and prevented events', () => {
+  const nonInteractive = { closest: () => null };
+  assert.equal(shouldAcceptModalKey(modalKeyEvent('Escape'), nonInteractive), false);
+  assert.equal(shouldAcceptModalKey(modalKeyEvent('a'), nonInteractive), false);
+  assert.equal(shouldAcceptModalKey(modalKeyEvent('Enter', { repeat: true }), nonInteractive), false);
+  assert.equal(shouldAcceptModalKey(modalKeyEvent(' ', { defaultPrevented: true }), nonInteractive), false);
+  assert.equal(shouldAcceptModalKey(modalKeyEvent('Enter', { ctrlKey: true }), nonInteractive), false);
+  assert.equal(shouldAcceptModalKey(modalKeyEvent(' ', { shiftKey: true }), nonInteractive), false);
+  assert.equal(shouldAcceptModalKey(modalKeyEvent('Enter', { metaKey: true }), nonInteractive), false);
+  assert.equal(shouldAcceptModalKey(modalKeyEvent('Enter', { altKey: true }), nonInteractive), false);
 });

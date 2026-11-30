@@ -2,7 +2,7 @@ import { memo } from 'react';
 import Modal from '../Modal';
 import { getCardDisplayName } from '../../utils/langHelper';
 import LangFallbackNote from './LangFallbackNote';
-import { onActivateKey } from '../../utils/a11y';
+import { onActivateKey, useConfirmKey } from '../../utils/a11y';
 import { CONDITIONS, conditionLabel, getPrintings, printingLabel } from '../../utils/cardOptions';
 import { resolveScanPrinting } from './scanDecision';
 import { useT } from '../../utils/i18n';
@@ -18,6 +18,22 @@ function AutoAddModal({
   openQuickAdd, setScanMatches, setShowAllMatches,
 }) {
   const { t } = useT();
+  const confirmAutoAdd = () => {
+    const card = autoAddTargetCard;
+    if (autoAddEditing) {
+      const overrides = { condition: autoAddCond, printing: autoAddPrint };
+      setAutoAddTargetCard(null);
+      setAutoAddCountdown(null);
+      setAutoAddEditing(false);
+      autoAddCard(card, 1, overrides);
+    } else {
+      setAutoAddTargetCard(null);
+      setAutoAddCountdown(null);
+      setAutoAddAlternatives([]);
+      autoAddCard(card);
+    }
+  };
+  useConfirmKey(true, confirmAutoAdd);
   return (
     <Modal
       onClose={cancelAutoAdd}
@@ -93,14 +109,8 @@ function AutoAddModal({
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  const card = autoAddTargetCard;
-                  const overrides = { condition: autoAddCond, printing: autoAddPrint };
-                  setAutoAddTargetCard(null);
-                  setAutoAddCountdown(null);
-                  setAutoAddEditing(false);
-                  autoAddCard(card, 1, overrides);
-                }}
+                data-autofocus
+                onClick={confirmAutoAdd}
                 style={{ flex: 1.5, fontSize: '0.75rem', padding: '0.45rem 0' }}
               >
                 {t('search.addToCollection')}
@@ -127,13 +137,8 @@ function AutoAddModal({
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  const card = autoAddTargetCard;
-                  setAutoAddTargetCard(null);
-                  setAutoAddCountdown(null);
-                  setAutoAddAlternatives([]);
-                  autoAddCard(card);
-                }}
+                data-autofocus
+                onClick={confirmAutoAdd}
                 style={{ flex: 1.5, fontSize: '0.75rem', padding: '0.45rem 0' }}
               >
                 {t('scan.addNow')}
