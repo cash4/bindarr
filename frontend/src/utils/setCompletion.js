@@ -118,6 +118,59 @@ export function purchaseList(cards, { variants = false, setCode = null } = {}) {
   return out;
 }
 
+// Expand filtered cards into display items for Browse.
+// When `splitByFinish` is off, each card is one display item.
+// When `splitByFinish` is on, every card always shows its Base/Normal entry,
+// and any owned non-base finish (e.g. Holofoil, Reverse Holofoil, Chrome,
+// Refractor, custom finish) gets its own separate tile/row right after it so
+// the grid never explodes with hundreds of unowned parallels.
+export function expandDisplayRows(cards, { splitByFinish = false } = {}) {
+  const out = [];
+  for (const card of (cards || [])) {
+    if (!splitByFinish) {
+      out.push({ key: card.id, card, finish: null, owned: card.owned || 0 });
+      continue;
+    }
+    const ownedMap = card.owned_printings || {};
+    const normalOwned = Number(ownedMap.Normal || 0);
+    // Base/Normal row is always shown.
+    out.push({
+      key: `${card.id}::Normal`,
+      card,
+      finish: 'Normal',
+      owned: normalOwned,
+      isBase: true,
+    });
+    // Every owned non-base finish gets its own tile/row.
+    const extraFinishes = [];
+    const seen = new Set(['normal']);
+    for (const v of (card.variants || [])) {
+      const p = v?.printing;
+      if (!p || seen.has(p.toLowerCase())) continue;
+      if (Number(v.owned || ownedMap[p] || 0) > 0) {
+        seen.add(p.toLowerCase());
+        extraFinishes.push({ finish: p, owned: Number(v.owned || ownedMap[p] || 0), price: v.price ?? card.price });
+      }
+    }
+    for (const [p, qty] of Object.entries(ownedMap)) {
+      if (!p || seen.has(p.toLowerCase()) || Number(qty) <= 0) continue;
+      seen.add(p.toLowerCase());
+      extraFinishes.push({ finish: p, owned: Number(qty), price: card.price });
+    }
+    for (const ex of extraFinishes) {
+      out.push({
+        key: `${card.id}::${ex.finish}`,
+        card,
+        finish: ex.finish,
+        owned: ex.owned,
+        price: ex.price,
+        isBase: false,
+      });
+    }
+  }
+  return out;
+}
+
 // [[currency, amount], ...] for the missing value, largest first, so the view can
 // write "$12.30 + €4.10" without ever adding the two.
 export function valueParts(missingValue) {

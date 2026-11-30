@@ -11,19 +11,43 @@ export const PRINTINGS = ['Normal', 'Holofoil', 'Reverse Holofoil', '1st Edition
 export const LANGUAGES = LANGUAGE_NAMES;
 export { getLanguageNamesForGame, getLanguagesForGame };
 
-// Every game but Pokémon is Nonfoil or Foil, never the Pokémon finishes — the
-// registry says which (shared/games.json `printings`). The foil price is stored
-// under the 'Holofoil' value, so we keep that stored value and label it "Foil".
+// Per-game default finishes. Value is what gets stored in `collection.printing`;
+// label is the default English display name (translated via PRINTING_KEYS when
+// built-in, or shown verbatim for game-specific/custom finishes).
 const TWO_FINISH_PRINTINGS = [{ value: 'Normal', label: 'Nonfoil' }, { value: 'Holofoil', label: 'Foil' }];
-// Yu-Gi-Oh! prints by edition, not finish (registry `printings: "edition"`): an
-// Unlimited copy is stored as 'Normal' and priced from price_normal, a 1st Edition
-// one under the existing '1st Edition' value and its own price_1st_edition.
-const EDITION_PRINTINGS = [{ value: 'Normal', label: 'Unlimited' }, { value: '1st Edition', label: '1st Edition' }];
+const MTG_PRINTINGS = [
+  { value: 'Normal', label: 'Nonfoil' },
+  { value: 'Holofoil', label: 'Foil' },
+  { value: 'Etched Foil', label: 'Etched Foil' },
+  { value: 'Borderless Foil', label: 'Borderless Foil' },
+];
+const LORCANA_PRINTINGS = [
+  { value: 'Normal', label: 'Nonfoil' },
+  { value: 'Holofoil', label: 'Foil' },
+  { value: 'Enchanted', label: 'Enchanted' },
+];
+const EDITION_PRINTINGS = [
+  { value: 'Normal', label: 'Unlimited' },
+  { value: '1st Edition', label: '1st Edition' },
+  { value: 'Starlight / QCR', label: 'Starlight / QCR' },
+];
+const SPORTS_PRINTINGS = [
+  { value: 'Normal', label: 'Base' },
+  { value: 'Chrome', label: 'Chrome' },
+  { value: 'Refractor', label: 'Refractor' },
+  { value: 'Prizm', label: 'Prizm' },
+  { value: 'Numbered', label: 'Numbered' },
+  { value: 'Auto', label: 'Auto' },
+  { value: 'Relic', label: 'Relic' },
+];
 
-// Printing/finish {value,label} options for a card's game. Value stays within
-// the collection.printing CHECK constraint; only the label is game-specific.
+// Printing/finish {value,label} options for a card's game.
 export function getPrintings(game) {
-  const printings = gameInfo(String(game || '').toLowerCase())?.printings;
+  const g = String(game || '').toLowerCase();
+  if (g === 'sports') return SPORTS_PRINTINGS;
+  if (g === 'mtg') return MTG_PRINTINGS;
+  if (g === 'lorcana') return LORCANA_PRINTINGS;
+  const printings = gameInfo(g)?.printings;
   if (printings === 'foil') return TWO_FINISH_PRINTINGS;
   if (printings === 'edition') return EDITION_PRINTINGS;
   return PRINTINGS.map(p => ({ value: p, label: p }));
@@ -66,9 +90,12 @@ export const conditionShort = (t, condition) => {
 };
 
 export const printingLabel = (t, printing, game) => {
-  const shown = getPrintings(game).find(p => p.value === printing)?.label || printing;
+  const g = String(game || '').toLowerCase();
+  // Legacy sports rows saved with 'Holofoil' display as 'Chrome' (Topps foil).
+  if (g === 'sports' && printing === 'Holofoil') return 'Chrome';
+  const shown = getPrintings(g).find(p => p.value === printing)?.label || printing;
   const key = PRINTING_KEYS[shown];
-  return key ? t(`printing.${key}`) : (printing || '');
+  return key ? t(`printing.${key}`) : (shown || '');
 };
 
 // Grading companies, mirroring the collection.grader CHECK constraint in

@@ -139,20 +139,65 @@ function variantEntries(card) {
 function buildCompletion({ game, set, cards, owned, wanted = [] }) {
   const byNumber = ownedByNumber(owned, set, game);
   const wantedKeys = wantedNumbers(wanted, set, game);
-  const withVariants = VARIANT_GAMES.has(game);
+  const isPokemon = VARIANT_GAMES.has(game);
   let hasVariantData = false;
 
   const out = (cards || []).map(card => {
     const own = byNumber.get(numberKey(card.number)) || { quantity: 0, printings: {} };
+    let parallels = [];
+    if (card.parallels_json) {
+      try {
+        const parsed = JSON.parse(card.parallels_json);
+        if (Array.isArray(parsed)) parallels = parsed.filter(p => p && p.name);
+      } catch {
+        // Ignore malformed parallels JSON.
+      }
+    }
+
     let variants = [];
-    if (withVariants) {
+    if (isPokemon) {
       const listed = knownVariants(card);
       if (listed.length) hasVariantData = true;
-      const extra = VARIANTS
-        .filter(v => own.printings[v.printing] && !listed.some(l => l.printing === v.printing))
-        .map(v => ({ printing: v.printing, price: known(card[v.column]) }));
-      variants = listed.length ? [...listed, ...extra].map(v => ({ ...v, owned: own.printings[v.printing] || 0 })) : [];
+      const seen = new Set(listed.map(l => l.printing));
+      const extra = Object.keys(own.printings)
+        .filter(p => own.printings[p] > 0 && !seen.has(p))
+        .map(p => {
+          const match = VARIANTS.find(v => v.printing === p);
+          return { printing: p, price: match ? known(card[match.column]) : null };
+        });
+      if (extra.length) hasVariantData = true;
+      variants = (listed.length || extra.length)
+        ? [...listed, ...extra].map(v => ({ ...v, owned: own.printings[v.printing] || 0 }))
+        : [];
+    } else {
+      // Non-Pokémon games (MTG, Lorcana, Yu-Gi-Oh!, Sports, etc.):
+      // Always include Base/Normal + the game's primary secondary finish when
+      // priced or owned, plus any additional finishes/parallels the user owns.
+      const listed = [];
+      const addVar = (printing, price) => {
+        if (!listed.some(v => v.printing === printing)) listed.push({ printing, price });
+      };
+      addVar('Normal', known(card.price_normal) ?? known(card.price_trend));
+      if (game === 'sports') {
+        if (own.printings.Chrome > 0 || own.printings.Holofoil > 0 || parallels.length > 0) {
+          addVar('Chrome', null);
+        }
+      } else if (game === 'yugioh') {
+        if (known(card.price_1st_edition) != null || own.printings['1st Edition'] > 0) {
+          addVar('1st Edition', known(card.price_1st_edition));
+        }
+      } else if (known(card.price_holofoil) != null || own.printings.Holofoil > 0) {
+        addVar('Holofoil', known(card.price_holofoil));
+      }
+      for (const p of Object.keys(own.printings)) {
+        if (own.printings[p] > 0) addVar(p, null);
+      }
+      if (listed.length > 1 || Object.keys(own.printings).length > 0) {
+        hasVariantData = true;
+        variants = listed.map(v => ({ ...v, owned: own.printings[v.printing] || 0 }));
+      }
     }
+
     let attributes = [];
     if (card.subtypes) {
       try {
@@ -168,7 +213,9 @@ function buildCompletion({ game, set, cards, owned, wanted = [] }) {
       printed_name: card.printed_name || null,
       number: card.number || '',
       rarity: card.rarity || '',
+      sport: game === 'sports' ? (card.supertype || '') : undefined,
       attributes,
+      parallels,
       image_url: card.image_url || '',
       image_url_back: card.image_url_back || null,
       orientation: card.orientation || null,

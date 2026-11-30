@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useCallback, useRef } from 'react';
-import { Search, RefreshCw, ShoppingCart, Plus, Trash2, X, Heart } from 'lucide-react';
+import { Search, RefreshCw, ShoppingCart, Plus, Trash2, X, Heart, LayoutGrid, List } from 'lucide-react';
 import CardImage from './CardImage';
 import CardImageZoom from './CardImageZoom';
 import CardZoomControl from './CardZoomControl';
@@ -15,9 +15,10 @@ import { useFx } from '../utils/useFx';
 import { totalPrices } from '../utils/convertPrice';
 import { GAMES, defaultGame, gameOptions, showGamePicker } from '../utils/games';
 import { getLanguagesForGame, displayName, langName } from '../utils/languages';
-import { getPrintingBadgeLabel, getPrintingBadgeStyle } from '../utils/cardPrinting';
-import { getPrintings, printingLabel } from '../utils/cardOptions';
-import { filterCards, isComplete, purchaseList, valueParts, cardAttributes, isRookieCard, shortAttributeLabel } from '../utils/setCompletion';
+import { getPrintingBadgeLabel, getPrintingBadgeStyle, getFoilOverlayClass } from '../utils/cardPrinting';
+import { printingLabel } from '../utils/cardOptions';
+import { useFinishes } from '../utils/useCustomFinishes';
+import { filterCards, isComplete, purchaseList, valueParts, cardAttributes, isRookieCard, shortAttributeLabel, expandDisplayRows } from '../utils/setCompletion';
 import { buildMassEntry, massEntryPage } from '../utils/tcgMassEntryUrl';
 import { useTabParam, setTabParam } from '../utils/router';
 import { setParam, parseSetParam } from '../utils/routes';
@@ -46,6 +47,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const { fx, currency: displayCurrency, show: showPrice } = useFx();
   const [game, setGame] = useState(() => defaultGame());
   const [lang, setLang] = useState('en');
+  const [sportFilter, setSportFilter] = useState('');
   const [sets, setSets] = useState([]);
   const [mySets, setMySets] = useState([]);
   const [query, setQuery] = useState('');
@@ -56,6 +58,8 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const [error, setError] = useState(null);
   const [show, setShow] = useState('all');
   const [variants, setVariants] = useState(false);
+  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'list'
+  const [rowDrafts, setRowDrafts] = useState({}); // rowKey -> { printing, qty }
   const [cardQuery, setCardQuery] = useState('');
   const [rarityFilter, setRarityFilter] = useState('');
   const [wishlistedOnly, setWishlistedOnly] = useState(false);
@@ -209,6 +213,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     if (g === game) return;
     setGame(g);
     setLang('en');
+    setSportFilter('');
     setTarget(null);
     setData(null);
     setError(null);
@@ -223,12 +228,22 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
 
   const q = query.trim().toLowerCase();
   const hit = (...values) => !q || values.some(v => String(v || '').toLowerCase().includes(q));
-  const myMatches = mySets.filter(s => hit(s.set_id, s.set_name)).slice(0, 12);
+  const seriesById = new Map(sets.map(s => [String(s.id).toLowerCase(), s.series || '']));
+  const sportMatches = (series) => !sportFilter || String(series || '').toLowerCase() === sportFilter.toLowerCase();
+  const availableSports = game === 'sports'
+    ? [...new Set(sets.map(s => s.series).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+    : [];
+  const myMatches = mySets
+    .filter(s => (game !== 'sports' || sportMatches(seriesById.get(String(s.set_id).toLowerCase()))) && hit(s.set_id, s.set_name))
+    .slice(0, 12);
   // The set list arrives oldest first; the newest are what people are completing.
-  const allMatches = sets.filter(s => hit(s.id, s.name, s.ptcgo_code)).slice(-60).reverse();
+  const allMatches = sets
+    .filter(s => (game !== 'sports' || sportMatches(s.series)) && hit(s.id, s.name, s.ptcgo_code, s.series))
+    .slice(-60)
+    .reverse();
 
-  const variantView = variants && !!(data && data.summary && data.summary.variants);
-  const summary = data ? (variantView ? data.summary.variants : data.summary.cards) : null;
+  const variantView = variants;
+  const summary = data ? ((variantView && data.summary && data.summary.variants) ? data.summary.variants : data.summary.cards) : null;
   const rarities = data
     ? [...new Set(data.cards.map(c => c.rarity).filter(Boolean))].sort((a, b) => a.localeCompare(b))
     : [];
@@ -246,6 +261,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         sort: sortBy,
       })
     : [];
+  const displayRows = expandDisplayRows(shown, { splitByFinish: variantView });
   const parts = summary ? valueParts(summary.missing_value) : [];
   // One figure in the display currency when every part converts, labelled as
   // converted; otherwise the per-currency parts side by side, never summed.
@@ -257,9 +273,11 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     ? `${t('fx.convertedTotal', { currency: missingTotal.currency, date: missingTotal.date })} · ${t('fx.subtotals', { list: parts.map(([cur, v]) => priceText(v, cur)).join(' · ') })}`
     : undefined;
 
-  const quickAddCard = async (card, e, printingOverride = null) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const quickAddCard = async (card, e, printingOverride = null, qtyOverride = 1) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
     if (!card?.id || addingIds.has(card.id)) return;
     // If a Pokémon card only exists in one printing (e.g. Holo-only EX/SIR),
     // file it under that printing instead of 'Normal'.
@@ -268,6 +286,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         ? card.variants[0].printing
         : 'Normal'
     );
+    const qty = Math.max(1, Math.min(99, parseInt(qtyOverride, 10) || 1));
     setAddingIds(prev => new Set(prev).add(card.id));
     try {
       const res = await fetch('/api/collection', {
@@ -275,7 +294,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           card_id: card.id,
-          quantity: 1,
+          quantity: qty,
           condition: 'Near Mint',
           printing: chosenPrinting,
           language: langName((data && data.lang) || lang),
@@ -288,8 +307,8 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         : (body.id ? [body.id] : []);
       const name = displayName(card);
       const toastMsg = printingOverride
-        ? t('sets.addedPrinting', { name, printing: printingLabel(t, chosenPrinting, card.game) })
-        : t('sets.addedOne', { name });
+        ? t('sets.addedPrinting', { name: qty > 1 ? `${qty}× ${name}` : name, printing: printingLabel(t, chosenPrinting, card.game) })
+        : t('sets.addedOne', { name: qty > 1 ? `${qty}× ${name}` : name });
       const undoOpts = entryIds.length ? {
         actionLabel: t('toast.undo'),
         onAction: async () => {
@@ -343,8 +362,8 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     load(target, { refresh: true });
   };
 
-  const gamePrintings = getPrintings((data && data.game) || game);
-  const effectiveBulkPrinting = gamePrintings.some(p => p.value === bulkPrinting) ? bulkPrinting : gamePrintings[0].value;
+  const { finishes: gamePrintings } = useFinishes((data && data.game) || game);
+  const effectiveBulkPrinting = gamePrintings.some(p => p.value === bulkPrinting) ? bulkPrinting : (gamePrintings[0]?.value || 'Normal');
 
   const bulkAddSelected = async () => {
     const ids = [...selected];
@@ -413,19 +432,24 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const landingSets = (() => {
     if (game !== 'sports') return mySets.slice(0, 12);
     const ownedById = new Map(mySets.map(s => [String(s.set_id).toLowerCase(), s]));
-    const merged = sets.map(s => {
-      const m = ownedById.get(String(s.id).toLowerCase());
-      return {
-        set_id: s.id,
-        set_name: s.name || m?.set_name || s.id,
-        owned: m ? m.owned : 0,
-        total: Number(s.total || 0) || null,
-        lang: m?.lang || 'en',
-      };
-    });
+    const merged = sets
+      .filter(s => sportMatches(s.series))
+      .map(s => {
+        const m = ownedById.get(String(s.id).toLowerCase());
+        return {
+          set_id: s.id,
+          set_name: s.name || m?.set_name || s.id,
+          series: s.series || '',
+          owned: m ? m.owned : 0,
+          total: Number(s.total || 0) || null,
+          lang: m?.lang || 'en',
+        };
+      });
     for (const m of mySets) {
+      const ser = seriesById.get(String(m.set_id).toLowerCase()) || '';
+      if (!sportMatches(ser)) continue;
       if (!merged.some(x => String(x.set_id).toLowerCase() === String(m.set_id).toLowerCase())) {
-        merged.push({ ...m, total: null });
+        merged.push({ ...m, series: ser, total: null });
       }
     }
     return merged.sort((a, b) => (b.owned - a.owned) || String(a.set_name).localeCompare(String(b.set_name))).slice(0, 24);
@@ -506,6 +530,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                 <button key={`all-${s.id}`} type="button" onClick={() => pick({ id: s.id })}
                   style={{ display: 'flex', width: '100%', gap: '0.5rem', alignItems: 'center', padding: '0.45rem 0.75rem', background: 'none', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', textAlign: 'left', fontSize: '0.82rem' }}>
                   <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
+                  {game === 'sports' && s.series && <span style={{ fontSize: '0.66rem', padding: '0.05rem 0.35rem', borderRadius: '4px', background: 'var(--surface-1)', color: 'var(--text-secondary)' }}>{s.series}</span>}
                   <code style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>{String(s.id).replace(SET_PREFIX_RE, '').toUpperCase()}</code>
                   {s.release_date && <span style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>{String(s.release_date).slice(0, 4)}</span>}
                 </button>
@@ -528,6 +553,15 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
             </select>
           </div>
         )}
+        {game === 'sports' && availableSports.length > 0 && (
+          <div className="form-group" style={{ marginBottom: 0, flex: '0 0 auto' }}>
+            <label htmlFor="set-completion-sport">{t('sports.sport')}</label>
+            <select id="set-completion-sport" className="select-control" value={sportFilter} onChange={(e) => setSportFilter(e.target.value)}>
+              <option value="">{t('sets.allSports')}</option>
+              {availableSports.map(sp => <option key={sp} value={sp}>{sp}</option>)}
+            </select>
+          </div>
+        )}
       </div>
       <UnpublishedSetsNotice game={game} lang={lang} />
 
@@ -538,8 +572,13 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', justifyContent: 'center' }}>
               {landingSets.map(s => (
                 <button key={s.set_id} type="button" className="btn btn-secondary" onClick={() => pick({ id: s.set_id, lang: s.lang })}
-                  style={{ fontSize: '0.78rem', padding: '0.4rem 0.8rem' }}>
-                  {s.set_name || s.set_id}{' '}
+                  style={{ fontSize: '0.78rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                  {game === 'sports' && s.series && (
+                    <span style={{ fontSize: '0.66rem', fontWeight: 700, padding: '0.05rem 0.35rem', borderRadius: '4px', background: 'var(--surface-2)', color: 'var(--text-secondary)' }}>
+                      {s.series}
+                    </span>
+                  )}
+                  <span>{s.set_name || s.set_id}</span>
                   <span style={{ color: 'var(--text-muted)' }}>
                     · {s.total ? `${s.owned}/${s.total}` : s.owned}
                   </span>
@@ -575,7 +614,14 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   onError={(e) => { e.currentTarget.style.display = 'none'; }} />
               )}
               <div style={{ flex: 1, minWidth: 0 }}>
-                <h2 style={{ margin: 0, fontSize: '1.2rem', color: 'var(--text-strong)' }}>{data.set.name}</h2>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <h2 style={{ margin: 0, fontSize: '1.2rem', color: 'var(--text-strong)' }}>{data.set.name}</h2>
+                  {data.game === 'sports' && data.set.series && (
+                    <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '0.12rem 0.45rem', borderRadius: '999px', background: 'var(--surface-2)', color: 'var(--text-secondary)' }}>
+                      {data.set.series}
+                    </span>
+                  )}
+                </div>
                 <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                   {setCodeShown}{data.set.release_date ? ` · ${String(data.set.release_date).replace(/\//g, '-')}` : ''}
                 </div>
@@ -629,16 +675,42 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   </button>
                 ))}
               </div>
-              {data.game === 'pokemon' && (
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: data.summary.variants ? 'var(--text-primary)' : 'var(--text-muted)', cursor: data.summary.variants ? 'pointer' : 'not-allowed' }}
-                  title={data.summary.variants ? t('sets.variantsHint') : t('sets.variantsUnavailable')}>
-                  <input type="checkbox" checked={variantView} disabled={!data.summary.variants} onChange={(e) => setVariants(e.target.checked)}
-                    style={{ accentColor: 'var(--type-grass)' }} />
-                  {t('sets.variants')}
-                </label>
-              )}
+              <label
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--text-primary)', cursor: 'pointer' }}
+                title={t('sets.variantsHint')}
+              >
+                <input
+                  type="checkbox"
+                  checked={variantView}
+                  onChange={(e) => setVariants(e.target.checked)}
+                  style={{ accentColor: 'var(--type-grass)' }}
+                />
+                {t('sets.splitByFinish')}
+              </label>
               <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <CardZoomControl />
+                <div className="sub-nav-tabs" style={{ margin: 0 }}>
+                  <button
+                    type="button"
+                    className={`sub-nav-tab ${viewMode === 'grid' ? 'active' : ''}`}
+                    onClick={() => setViewMode('grid')}
+                    title={t('sets.viewGrid')}
+                    aria-label={t('sets.viewGrid')}
+                    style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    <LayoutGrid size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`sub-nav-tab ${viewMode === 'list' ? 'active' : ''}`}
+                    onClick={() => setViewMode('list')}
+                    title={t('sets.viewList')}
+                    aria-label={t('sets.viewList')}
+                    style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    <List size={14} />
+                  </button>
+                </div>
+                {viewMode === 'grid' && <CardZoomControl />}
                 <button type="button" className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
                   onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
                   style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
@@ -803,22 +875,158 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
             </SelectionBar>
           )}
 
-          {shown.length === 0 ? (
+          {displayRows.length === 0 ? (
             <div className="glass-panel" style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '2rem 1rem' }}>{t('sets.noCardsShown')}</div>
+          ) : viewMode === 'list' ? (
+            <div className="glass-panel" style={{ padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+              {displayRows.map(row => {
+                const { card, finish, owned } = row;
+                const have = owned > 0;
+                const isSelected = selectMode && selected.has(card.id);
+                const foilClass = finish && finish !== 'Normal' ? getFoilOverlayClass(finish, data.game) : null;
+                const finishBadge = finish && finish !== 'Normal' ? getPrintingBadgeLabel(finish, t, data.game) : '';
+                const rowOptions = (() => {
+                  const base = [...gamePrintings];
+                  const seen = new Set(base.map(p => p.value.toLowerCase()));
+                  for (const par of (card.parallels || [])) {
+                    const label = par.numberedTo ? `${par.name} /${par.numberedTo}` : par.name;
+                    if (!seen.has(label.toLowerCase())) {
+                      seen.add(label.toLowerCase());
+                      base.push({ value: label, label });
+                    }
+                  }
+                  return base;
+                })();
+                const draft = rowDrafts[row.key] || { printing: finish || rowOptions[0]?.value || 'Normal', qty: 1 };
+                const updateDraft = (patch) => setRowDrafts(prev => ({ ...prev, [row.key]: { ...draft, ...patch } }));
+                return (
+                  <div
+                    key={row.key}
+                    role={selectMode ? 'button' : undefined}
+                    tabIndex={selectMode ? 0 : undefined}
+                    onClick={selectMode ? () => toggleSelected(card.id) : undefined}
+                    onKeyDown={selectMode ? onActivateKey(() => toggleSelected(card.id)) : undefined}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap',
+                      padding: '0.45rem 0.6rem', borderRadius: '8px',
+                      background: isSelected ? 'rgba(239, 68, 68, 0.14)' : 'var(--bg-secondary)',
+                      border: `1px solid ${isSelected ? 'var(--accent-red)' : 'var(--border-subtle)'}`,
+                      cursor: selectMode ? 'pointer' : 'default',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => { if (!selectMode) { e.stopPropagation(); setZoom(card); } }}
+                      aria-label={displayName(card)}
+                      style={{ position: 'relative', width: '34px', height: '48px', padding: 0, border: 'none', background: 'none', borderRadius: '4px', overflow: 'hidden', flexShrink: 0, cursor: 'pointer' }}
+                    >
+                      <CardImage card={card} game={data.game} loading="lazy" draggable={false}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', ...(have ? {} : { filter: 'grayscale(1)', opacity: 0.45 }) }} />
+                      {foilClass && <div className={foilClass} />}
+                    </button>
+                    <span style={{ fontFamily: 'monospace', fontSize: '0.76rem', color: 'var(--text-muted)', minWidth: '42px' }}>
+                      #{card.number}
+                    </span>
+                    <div style={{ flex: '1 1 160px', minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 600, fontSize: '0.84rem', color: have ? 'var(--text-strong)' : 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {displayName(card)}
+                        </span>
+                        {finishBadge && (
+                          <span style={{ fontSize: '0.58rem', fontWeight: 800, padding: '1px 5px', borderRadius: '3px', ...getPrintingBadgeStyle(finish, data.game) }}>
+                            {finishBadge}
+                          </span>
+                        )}
+                        {data.game === 'sports' && cardAttributes(card).slice(0, 2).map(attr => {
+                          const pill = shortAttributeLabel(attr);
+                          const isRc = pill === 'RC';
+                          return (
+                            <span key={attr} style={{
+                              fontSize: '0.55rem', fontWeight: 800, padding: '1px 4px', borderRadius: '3px',
+                              background: isRc ? 'rgba(234, 179, 8, 0.2)' : 'rgba(99, 102, 241, 0.18)',
+                              color: isRc ? '#facc15' : '#a5b4fc',
+                            }}>
+                              {pill}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        {card.rarity && <span>{card.rarity}</span>}
+                        {(row.price ?? card.price) != null && <span style={{ color: 'var(--accent-yellow)' }}>{showPrice(row.price ?? card.price, card.price_currency).text}</span>}
+                        <span style={{ color: have ? 'var(--type-grass)' : 'var(--text-muted)' }}>
+                          {have ? `×${owned}` : t('sports.missingBadge')}
+                        </span>
+                      </div>
+                    </div>
+                    {!selectMode && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginLeft: 'auto', flexWrap: 'wrap' }}>
+                        <select
+                          className="select-control"
+                          aria-label={t('card.printing')}
+                          value={draft.printing}
+                          onChange={(e) => updateDraft({ printing: e.target.value })}
+                          style={{ fontSize: '0.74rem', padding: '0.25rem 0.45rem', width: 'auto', maxWidth: '150px', height: '30px' }}
+                        >
+                          {rowOptions.map(p => (
+                            <option key={p.value} value={p.value}>{printingLabel(t, p.value, data.game)}</option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          className="input-control"
+                          aria-label={t('card.quantity')}
+                          min={1}
+                          max={99}
+                          value={draft.qty}
+                          onChange={(e) => updateDraft({ qty: Math.max(1, Math.min(99, parseInt(e.target.value, 10) || 1)) })}
+                          style={{ fontSize: '0.74rem', padding: '0.2rem 0.35rem', width: '48px', height: '30px', textAlign: 'center' }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={addingIds.has(card.id)}
+                          onClick={(e) => quickAddCard(card, e, draft.printing, draft.qty)}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.74rem', padding: '0.25rem 0.55rem', height: '30px' }}
+                        >
+                          <Plus size={13} />
+                          <span>{t('sets.quickAddBtn')}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ) : (
             <div className="card-grid">
-              {shown.map(card => {
-                const done = isComplete(card, variantView);
-                const have = card.owned > 0;
+              {displayRows.map(row => {
+                const { card, finish, owned } = row;
+                const isSplitExtra = variantView && finish && finish !== 'Normal';
+                const done = isSplitExtra ? owned > 0 : isComplete(card, variantView);
+                const have = owned > 0;
                 const isSelected = selectMode && selected.has(card.id);
+                const foilClass = isSplitExtra ? getFoilOverlayClass(finish, data.game) : null;
+                const finishBadge = isSplitExtra ? getPrintingBadgeLabel(finish, t, data.game) : '';
                 const activate = () => (selectMode ? toggleSelected(card.id) : setZoom(card));
                 return (
-                  <div key={card.id} className="tcg-card" role="button" tabIndex={0} onClick={activate} onKeyDown={onActivateKey(activate)}
-                    aria-pressed={selectMode ? isSelected : undefined} title={`${displayName(card)} #${card.number}`}>
+                  <div key={row.key} className="tcg-card" role="button" tabIndex={0} onClick={activate} onKeyDown={onActivateKey(activate)}
+                    aria-pressed={selectMode ? isSelected : undefined} title={`${displayName(card)} #${card.number}${finishBadge ? ` (${finishBadge})` : ''}`}>
                     <div className="tcg-card-inner" style={{ ...(done ? {} : { borderStyle: 'dashed' }), ...(isSelected ? { outline: '3px solid var(--accent-red)', outlineOffset: '2px' } : {}) }}>
                       <CardImage card={card} game={data.game} className="tcg-card-image" loading="lazy" draggable={false}
                         style={have ? undefined : { filter: 'grayscale(1)', opacity: 0.4 }} />
-                      {have && <div className="tcg-card-quantity-tag">x{card.owned}</div>}
+                      {foilClass && <div className={foilClass} />}
+                      {have && <div className="tcg-card-quantity-tag">x{owned}</div>}
+                      {finishBadge && (
+                        <div style={{
+                          position: 'absolute', top: '6px', left: '6px', zIndex: 6,
+                          fontSize: '0.58rem', fontWeight: 800, padding: '2px 5px', borderRadius: '3px',
+                          ...getPrintingBadgeStyle(finish, data.game),
+                          border: '1px solid rgba(255, 255, 255, 0.25)',
+                        }}>
+                          {finishBadge}
+                        </div>
+                      )}
                       {selectMode ? (
                         <div aria-hidden="true" className={`select-check${isSelected ? ' on' : ''}`}>{isSelected ? '✓' : ''}</div>
                       ) : (
@@ -828,7 +1036,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                             className="wish-heart wish-heart-bottom"
                             style={{ right: 'auto', left: '6px' }}
                             disabled={addingIds.has(card.id)}
-                            onClick={(e) => quickAddCard(card, e)}
+                            onClick={(e) => quickAddCard(card, e, isSplitExtra ? finish : null)}
                             onKeyDown={(e) => e.stopPropagation()}
                             onPointerDown={(e) => e.stopPropagation()}
                             aria-label={t('sets.addOne')}
@@ -845,7 +1053,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                       <div className="tcg-card-name" style={have ? undefined : { color: 'var(--text-secondary)' }}>{displayName(card)}</div>
                       <div className="tcg-card-meta">
                         <span>#{card.number}</span>
-                        {card.price != null && <span className="tcg-card-price">{showPrice(card.price, card.price_currency).text}</span>}
+                        {(row.price ?? card.price) != null && <span className="tcg-card-price">{showPrice(row.price ?? card.price, card.price_currency).text}</span>}
                       </div>
                       {data.game === 'sports' && cardAttributes(card).length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '0.2rem' }}>
@@ -869,7 +1077,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                           })}
                         </div>
                       )}
-                      {variantView && card.variants.length > 0 && (
+                      {variantView && !isSplitExtra && card.variants.length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '0.2rem' }}>
                           {card.variants.map(v => {
                             const pLabel = printingLabel(t, v.printing, card.game);
@@ -885,11 +1093,11 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                                 style={{
                                   fontSize: '0.55rem', fontWeight: 800, padding: '1px 4px', borderRadius: '3px', cursor: 'pointer', lineHeight: 1.2,
                                   ...(v.owned > 0
-                                    ? { ...getPrintingBadgeStyle(v.printing), border: '1px solid transparent' }
+                                    ? { ...getPrintingBadgeStyle(v.printing, data.game), border: '1px solid transparent' }
                                     : { background: 'transparent', color: 'var(--text-muted)', border: '1px dashed var(--border-glass-hover)' }),
                                 }}
                               >
-                                {getPrintingBadgeLabel(v.printing, t) || t('sets.normalBadge')}
+                                {getPrintingBadgeLabel(v.printing, t, data.game) || t('sets.normalBadge')}
                               </button>
                             );
                           })}

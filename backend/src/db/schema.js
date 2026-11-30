@@ -130,7 +130,7 @@ module.exports = {
       card_id TEXT NOT NULL,
       quantity INTEGER DEFAULT 1,
       condition TEXT CHECK(condition IN ('Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged')) DEFAULT 'Near Mint',
-      printing TEXT CHECK(printing IN ('Normal', 'Holofoil', 'Reverse Holofoil', '1st Edition', 'Promo')) DEFAULT 'Normal',
+      printing TEXT CHECK(length(trim(printing)) BETWEEN 1 AND 60) DEFAULT 'Normal',
       language TEXT DEFAULT 'English',
       purchase_price REAL,
       location_id INTEGER,
@@ -879,6 +879,21 @@ module.exports = {
   idx_tcgplayer_catalog_no_game: `CREATE INDEX IF NOT EXISTS idx_tcgplayer_catalog_no_game ON tcgplayer_catalog(category_id) WHERE game IS NULL`,
   idx_card_cache_set_num: `CREATE INDEX IF NOT EXISTS idx_card_cache_set_num ON card_cache(set_id, number)`,
   idx_deck_cards_checkout: `CREATE INDEX IF NOT EXISTS idx_deck_cards_checkout ON deck_cards(deck_id, checked_out)`,
+
+  // User-defined custom finishes/parallels per game (e.g. Chrome, Refractor,
+  // Gold /50, Etched Foil, Master Ball). Stored alongside built-in defaults so
+  // they appear in Add, Browse, Collection filters, and bulk edit pickers.
+  custom_finishes: `
+    CREATE TABLE IF NOT EXISTS custom_finishes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      game TEXT NOT NULL,
+      name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 60),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(user_id, game, name),
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `,
 
   // Deleted copies, kept 30 days so a delete can be undone (utils/collectionTrash.js).
   // The whole collection row is kept as JSON rather than as mirrored columns, so a

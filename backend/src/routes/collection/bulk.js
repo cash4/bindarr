@@ -11,14 +11,14 @@ const { allocateSealedUnitCost } = require('../../utils/sealedCostAllocation');
 const { unitCardProgress } = require('../../utils/sealedContents');
 const { getOwnedUnit } = require('../../utils/sealedOwnership');
 const { trashEntries } = require('../../utils/collectionTrash');
-const { conflictingSealedLinks, cardIdForLanguage, moveCopiesToWishlist, readAddedAt, LIST_TYPES, CONDITIONS, PRINTINGS } = require('./shared');
+const setListing = require('../../setListing');
+const { conflictingSealedLinks, cardIdForLanguage, moveCopiesToWishlist, readAddedAt, LIST_TYPES, CONDITIONS, isValidPrinting } = require('./shared');
 
 // 5b. Bulk actions
-const BULK_ACTIONS = ['delete', 'move', 'trade', 'untrade', 'list_type', 'condition', 'printing', 'language', 'added_at', 'purchase_split', 'add_to_deck', 'set_sealed_unit', 'link_sealed_unit'];
+const BULK_ACTIONS = ['delete', 'move', 'trade', 'untrade', 'list_type', 'condition', 'printing', 'set', 'language', 'added_at', 'purchase_split', 'add_to_deck', 'set_sealed_unit', 'link_sealed_unit'];
 // Allowed field values: the lists the single edit checks against (./shared), which
 // mirror the collection table CHECK constraints in db.js.
 const BULK_CONDITIONS = CONDITIONS;
-const BULK_PRINTINGS = PRINTINGS;
 
 // Ids per statement. A selection can be the whole collection, and one IN (...) per
 // selection passed SQLite's limit on bound variables at about 32,000 ids: "select
@@ -181,12 +181,83 @@ async function bulkAction(req, res) {
     }
 
     if (action === 'condition' || action === 'printing') {
-      const allowed = action === 'condition' ? BULK_CONDITIONS : BULK_PRINTINGS;
-      if (!allowed.includes(value)) return res.status(400).json({ error: `Invalid ${action}` });
+      if (action === 'condition' && !BULK_CONDITIONS.includes(value)) {
+        return res.status(400).json({ error: 'Invalid condition' });
+      }
+      if (action === 'printing' && !isValidPrinting(value)) {
+        return res.status(400).json({ error: 'Invalid printing' });
+      }
       // Column name is action, drawn from the BULK_ACTIONS whitelist (not user
       // input), so it is safe to interpolate.
-      const changes = await db.withTransaction(() => updateOwned(`${action} = ?`, [value], ids, req.user.id));
+      const cleanVal = action === 'printing' ? String(value).trim() : value;
+      const changes = await db.withTransaction(() => updateOwned(`${action} = ?`, [cleanVal], ids, req.user.id));
       return res.json({ message: `Set ${action} on ${changes} card(s)`, affected: changes });
+    }
+
+    // Re-point selected entries to the matching card by name in another set
+    // (e.g. moving mis-filed reprints to the right expansion in bulk).
+    if (action === 'set') {
+      const targetSetRaw = String(value || '').trim();
+      if (!targetSetRaw) return res.status(400).json({ error: 'Target set id is required' });
+      const entries = await selectOwned(
+        `SELECT c.id, c.card_id, c.game, cc.name, cc.language
+           FROM collection c
+           JOIN card_cache cc ON cc.id = c.card_id
+          WHERE c.id IN (%IDS%) AND c.user_id = ?`,
+        ids, req.user.id
+      );
+      if (!entries.length) return res.json({ message: 'No matching cards found', affected: 0, skipped: 0 });
+      const gamesInSelection = [...new Set(entries.map(e => String(e.game || 'pokemon').toLowerCase()))];
+      if (gamesInSelection.length > 1) {
+        return res.status(400).json({ error: 'Select cards from one game at a time to change their set.' });
+      }
+      const selGame = gamesInSelection[0];
+      const normalizedSetId = selGame === 'mtg' ? targetSetRaw.replace(/^mtg-/i, '') : targetSetRaw;
+
+      // Ensure the target set's cards are cached before matching by name.
+      let targetRows = await db.all(
+        `SELECT id, LOWER(name) AS name_key, language
+           FROM card_cache
+          WHERE game = ? AND (LOWER(set_id) = LOWER(?) OR LOWER(set_id) = LOWER(?))
+          ORDER BY language = 'English' DESC, rowid`,
+        [selGame, targetSetRaw, normalizedSetId]
+      );
+      if (!targetRows.length && setListing.supports(selGame)) {
+        await setListing.getListing(selGame, normalizedSetId, 'en').catch(() => null);
+        targetRows = await db.all(
+          `SELECT id, LOWER(name) AS name_key, language
+             FROM card_cache
+            WHERE game = ? AND (LOWER(set_id) = LOWER(?) OR LOWER(set_id) = LOWER(?))
+            ORDER BY language = 'English' DESC, rowid`,
+          [selGame, targetSetRaw, normalizedSetId]
+        );
+      }
+      const targetByName = new Map();
+      for (const r of targetRows) {
+        if (!targetByName.has(r.name_key)) targetByName.set(r.name_key, r.id);
+      }
+
+      const byTargetCard = new Map();
+      let skipped = 0;
+      for (const e of entries) {
+        const matchId = targetByName.get(String(e.name || '').toLowerCase());
+        if (!matchId) { skipped += 1; continue; }
+        if (!byTargetCard.has(matchId)) byTargetCard.set(matchId, []);
+        byTargetCard.get(matchId).push(e.id);
+      }
+
+      let changed = 0;
+      if (byTargetCard.size > 0) {
+        await db.withTransaction(async () => {
+          for (const [cardId, entryIds] of byTargetCard) {
+            changed += await updateOwned('card_id = ?', [cardId], entryIds, req.user.id);
+          }
+        });
+      }
+      const msg = skipped
+        ? `Updated set on ${changed} card(s) (${skipped} not printed in that set)`
+        : `Updated set on ${changed} card(s)`;
+      return res.json({ message: msg, affected: changed, skipped });
     }
 
     // Same semantics as the single edit: a copy whose language changes moves to

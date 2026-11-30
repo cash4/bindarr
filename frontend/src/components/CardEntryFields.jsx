@@ -1,4 +1,6 @@
-import { CONDITIONS, getPrintings, getLanguageNamesForGame, GRADERS, GRADES, conditionLabel, printingLabel } from '../utils/cardOptions';
+import { useState } from 'react';
+import { CONDITIONS, getLanguageNamesForGame, GRADERS, GRADES, conditionLabel, printingLabel } from '../utils/cardOptions';
+import { useFinishes } from '../utils/useCustomFinishes';
 import { useT } from '../utils/i18n';
 
 // The most copies one add or edit may ask for. Mirrors the server's bound
@@ -21,7 +23,12 @@ export default function CardEntryFields({
 }) {
   const { t } = useT();
   const stacked = variant === 'stacked';
-  const printings = getPrintings(game);
+  const { finishes: baseFinishes, addFinish } = useFinishes(game);
+  const [addingCustom, setAddingCustom] = useState(false);
+  const [customDraft, setCustomDraft] = useState('');
+  const printings = printing && !baseFinishes.some(p => p.value === printing)
+    ? [...baseFinishes, { value: printing, label: printing }]
+    : baseFinishes;
   const gameLanguages = getLanguageNamesForGame(game);
   const groupStyle = stacked ? { marginBottom: 0 } : undefined;
   // Grading is opt-in per caller: the scanner's quick-add has no room for it and a
@@ -68,12 +75,58 @@ export default function CardEntryFields({
       </select>
     </div>
   );
+  const handleSaveCustomFinish = async () => {
+    const clean = customDraft.trim();
+    if (!clean) { setAddingCustom(false); return; }
+    try {
+      await addFinish(clean);
+      onPrinting(clean);
+    } catch {
+      onPrinting(clean);
+    } finally {
+      setCustomDraft('');
+      setAddingCustom(false);
+    }
+  };
+
   const Printing = (
     <div className="form-group" style={groupStyle}>
       <label>{t('card.printing')}</label>
-      <select className="select-control" value={printing} onChange={(e) => onPrinting(e.target.value)}>
+      <select
+        className="select-control"
+        value={printing}
+        onChange={(e) => {
+          if (e.target.value === '__add_custom__') {
+            setAddingCustom(true);
+          } else {
+            setAddingCustom(false);
+            onPrinting(e.target.value);
+          }
+        }}
+      >
         {printings.map(p => <option key={p.value} value={p.value}>{printingLabel(t, p.value, game)}</option>)}
+        <option value="__add_custom__">+ {t('printing.addCustom')}</option>
       </select>
+      {addingCustom && (
+        <div style={{ display: 'flex', gap: '0.35rem', marginTop: '0.35rem' }}>
+          <input
+            type="text"
+            className="input-control"
+            maxLength={60}
+            placeholder={t('printing.customPlaceholder')}
+            value={customDraft}
+            onChange={(e) => setCustomDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') { e.preventDefault(); handleSaveCustomFinish(); }
+              if (e.key === 'Escape') { e.preventDefault(); setAddingCustom(false); }
+            }}
+            style={{ flex: 1, fontSize: '0.8rem', padding: '0.3rem 0.5rem' }}
+          />
+          <button type="button" className="btn btn-primary" onClick={handleSaveCustomFinish} style={{ fontSize: '0.75rem', padding: '0.3rem 0.55rem' }}>
+            {t('common.save')}
+          </button>
+        </div>
+      )}
     </div>
   );
   const Language = (

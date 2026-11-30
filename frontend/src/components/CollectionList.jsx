@@ -6,7 +6,8 @@ import { priceText } from '../utils/formatPrice';
 import Price from './Price';
 import { useFx } from '../utils/useFx';
 import { totalPrices } from '../utils/convertPrice';
-import { CONDITIONS, PRINTINGS, GRADERS, getLanguageNamesForGame, conditionLabel, conditionShort, printingLabel } from '../utils/cardOptions';
+import { CONDITIONS, GRADERS, getLanguageNamesForGame, conditionLabel, conditionShort, printingLabel } from '../utils/cardOptions';
+import { useFinishes } from '../utils/useCustomFinishes';
 import { getPrintingBadgeLabel, getPrintingBadgeStyle, getFoilOverlayClass } from '../utils/cardPrinting';
 import { getCardRarityBorder, getRarityBadgeLabel, getRarityBadgeStyle } from '../utils/cardRarity';
 import { sortCardsByOrder } from '../utils/cardSort';
@@ -80,7 +81,7 @@ function Field({ label, children }) {
 // keystroke in a filter that leaves this row in place, a scroll mounting new
 // rows) skips it entirely.
 const CollectionTile = memo(function CollectionTile({ item, selected, selectMode, onActivate, pressHandlers, t }) {
-  const foilClass = getFoilOverlayClass(item.printing);
+  const foilClass = getFoilOverlayClass(item.printing, item.game);
   return (
     <div
       className="tcg-card tilt-card-wrapper"
@@ -167,10 +168,10 @@ const CollectionTile = memo(function CollectionTile({ item, selected, selectMode
               fontWeight: 800,
               padding: '2px 5px',
               borderRadius: '3px',
-              ...getPrintingBadgeStyle(item.printing),
+              ...getPrintingBadgeStyle(item.printing, item.game),
               border: '1px solid rgba(255, 255, 255, 0.2)'
             }}>
-              {getPrintingBadgeLabel(item.printing, t)}
+              {getPrintingBadgeLabel(item.printing, t, item.game)}
             </span>
           )}
         </div>
@@ -190,7 +191,7 @@ const CollectionTile = memo(function CollectionTile({ item, selected, selectMode
 
 // One list-view row; memoized on the same terms as the tile.
 const CollectionRow = memo(function CollectionRow({ item, selected, selectMode, onActivate, onToggle, onEdit, onDelete, pressHandlers, t }) {
-  const foilClass = getFoilOverlayClass(item.printing);
+  const foilClass = getFoilOverlayClass(item.printing, item.game);
   const name = getCardDisplayName(item.name, item.language, item.printed_name);
   return (
     <tr style={selected ? { background: 'rgba(255,71,71,0.12)' } : undefined}>
@@ -472,6 +473,35 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     });
     return Array.from(units.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [collection, t]);
+
+  const { finishes: customAndDefaultFinishes } = useFinishes(gameFilter || '');
+  const printingOptions = useMemo(() => {
+    const out = [...customAndDefaultFinishes];
+    const seen = new Set(out.map(p => p.value.toLowerCase()));
+    for (const item of collection) {
+      const p = String(item.printing || '').trim();
+      if (p && !seen.has(p.toLowerCase())) {
+        seen.add(p.toLowerCase());
+        out.push({ value: p, label: p });
+      }
+    }
+    return out;
+  }, [customAndDefaultFinishes, collection]);
+
+  const selectedGames = useMemo(() => {
+    if (!selectMode || !selectedIds.size) return [];
+    const gs = new Set();
+    for (const item of filteredCollection) {
+      if (selectedIds.has(item.entry_id) && item.game) gs.add(item.game);
+    }
+    return [...gs];
+  }, [selectMode, selectedIds, filteredCollection]);
+  const singleSelectedGame = selectedGames.length === 1 ? selectedGames[0] : (gameFilter || '');
+  const { finishes: bulkFinishOptions } = useFinishes(singleSelectedGame || 'pokemon');
+  const bulkSetOptions = useMemo(() => {
+    if (!singleSelectedGame) return [];
+    return (setsList || []).filter(s => !s.game || s.game === singleSelectedGame).slice().reverse();
+  }, [setsList, singleSelectedGame]);
 
   const activeFilterCount =
     [locationFilter, rarityFilter, conditionFilter, graderFilter, printingFilter,
@@ -792,10 +822,10 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 />
               </Field>
 
-              <Field label={t('collection.fSupertype')}>
+              <Field label={gameFilter === 'sports' ? t('sports.sport') : t('collection.fSupertype')}>
                 <MultiSelectDropdown
-                  label={t('collection.fSupertype')}
-                  allLabel={t('collection.allSupertypes')}
+                  label={gameFilter === 'sports' ? t('sports.sport') : t('collection.fSupertype')}
+                  allLabel={gameFilter === 'sports' ? t('sets.allSports') : t('collection.allSupertypes')}
                   value={supertypeFilter}
                   onChange={setSupertypeFilter}
                   options={uniqueSupertypes.map(s => ({ value: s, label: s }))}
@@ -838,7 +868,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                   allLabel={t('collection.allPrintings')}
                   value={printingFilter}
                   onChange={setPrintingFilter}
-                  options={PRINTINGS.map(p => ({value: p, label: printingLabel(t, p)}))}
+                  options={printingOptions.map(p => ({ value: p.value, label: printingLabel(t, p.value, gameFilter) }))}
                 />
               </Field>
 
@@ -1000,8 +1030,14 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
           </select>
           <select className="select-control" value="" disabled={!selectedIds.size} onChange={(e) => { if (e.target.value) runBulk('printing', e.target.value); e.target.value = ''; }} style={{ fontSize: '0.72rem', maxWidth: '150px', padding: '0.3rem 0.4rem' }}>
             <option value="">{t('bulk.setPrinting')}</option>
-            {PRINTINGS.map(p => <option key={p} value={p}>{printingLabel(t, p)}</option>)}
+            {bulkFinishOptions.map(p => <option key={p.value} value={p.value}>{printingLabel(t, p.value, singleSelectedGame)}</option>)}
           </select>
+          {bulkSetOptions.length > 0 && (
+            <select className="select-control" value="" disabled={!selectedIds.size || selectedGames.length > 1} onChange={(e) => { if (e.target.value) runBulk('set', e.target.value); e.target.value = ''; }} style={{ fontSize: '0.72rem', maxWidth: '165px', padding: '0.3rem 0.4rem' }}>
+              <option value="">{t('bulk.setSet')}</option>
+              {bulkSetOptions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          )}
           <select className="select-control" value="" disabled={!selectedIds.size} onChange={(e) => { if (e.target.value) runBulk('language', e.target.value); e.target.value = ''; }} style={{ fontSize: '0.72rem', maxWidth: '150px', padding: '0.3rem 0.4rem' }}>
             <option value="">{t('bulk.setLanguage')}</option>
             {getLanguageNamesForGame(gameFilter).map(l => <option key={l} value={l}>{l}</option>)}

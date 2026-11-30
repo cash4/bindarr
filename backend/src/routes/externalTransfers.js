@@ -18,7 +18,7 @@ const { splitPrice } = require('../utils/splitPrice');
 const { resolveCardPrice, recordPrice } = require('../utils/priceHelpers');
 const { trashEntries } = require('../utils/collectionTrash');
 const { resolveCardForAdd } = require('./collection/add');
-const { AddCardError, CONDITIONS, PRINTINGS } = require('./collection/shared');
+const { AddCardError, CONDITIONS, isValidPrinting } = require('./collection/shared');
 const T = require('../utils/transferAssets');
 
 const router = express.Router();
@@ -81,7 +81,7 @@ function parseReceivedItems(items) {
       const condition = item.condition || 'Near Mint';
       const printing = item.printing || 'Normal';
       if (!CONDITIONS.includes(condition)) throw T.invalid(`Invalid condition. One of: ${CONDITIONS.join(', ')}`);
-      if (!PRINTINGS.includes(printing)) throw T.invalid(`Invalid printing. One of: ${PRINTINGS.join(', ')}`);
+      if (!isValidPrinting(printing)) throw T.invalid('Printing/finish must be 1 to 60 characters.');
       return {
         type: 'card',
         card_id: cardId,

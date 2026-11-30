@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entriesOf, isComplete, filterCards, purchaseList, valueParts, isRookieCard, shortAttributeLabel } from './setCompletion.js';
+import { entriesOf, isComplete, filterCards, purchaseList, valueParts, isRookieCard, shortAttributeLabel, expandDisplayRows } from './setCompletion.js';
 
 // Shaped like GET /api/set-completion cards.
 const cards = [
@@ -66,4 +66,27 @@ test('in-set search, rarity, wishlist, and sort filters work together', () => {
   assert.equal(shortAttributeLabel('Rookie'), 'RC');
   assert.equal(shortAttributeLabel('Autograph'), 'AUTO');
   assert.equal(shortAttributeLabel('Relic'), 'MEM');
+});
+
+test('expandDisplayRows always shows base and splits owned non-base finishes', () => {
+  const sample = [
+    {
+      id: 'c1', name: 'Aaron Judge', number: '1', owned: 3, price: 2.0,
+      owned_printings: { Normal: 1, Chrome: 2 },
+      variants: [{ printing: 'Normal', owned: 1, price: 2.0 }, { printing: 'Chrome', owned: 2, price: 8.0 }],
+    },
+    {
+      id: 'c2', name: 'Shohei Ohtani', number: '2', owned: 0, price: 5.0,
+      owned_printings: {},
+      variants: [{ printing: 'Normal', owned: 0, price: 5.0 }, { printing: 'Chrome', owned: 0, price: 20.0 }],
+    },
+  ];
+  const collapsed = expandDisplayRows(sample, { splitByFinish: false });
+  assert.equal(collapsed.length, 2);
+
+  const split = expandDisplayRows(sample, { splitByFinish: true });
+  assert.deepEqual(
+    split.map(r => [r.card.id, r.finish, r.owned]),
+    [['c1', 'Normal', 1], ['c1', 'Chrome', 2], ['c2', 'Normal', 0]]
+  );
 });

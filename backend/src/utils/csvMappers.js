@@ -206,8 +206,9 @@ const XMAGE = new RegExp(String.raw`\[([A-Za-z0-9]{2,6}):(${NUMBER})\]`);
 // "foil" or "etched" only counts after a printing: Foil is also a card (Prophecy).
 const PAREN = new RegExp(String.raw`^(.*?)\s*\(([A-Za-z0-9]{2,6})\)(?:\s+#?(${NUMBER}))?(?:\s+(foil|etched))?$`, 'i');
 // Anchored on both ends so it never eats a name that ends in an uppercase word
-// ("Pikachu V", "Mewtwo GX").
-const PTCGL = /^(.+?)\s+([A-Z]{2,4})\s+(\d+[a-zA-Z]?)$/;
+// ("Pikachu V", "Mewtwo GX"). Supports alphanumeric set codes (SV08, OBF, SWSH12)
+// and optional # or /total on collector numbers (057/191, TG01, #125).
+const PTCGL = /^(.+?)\s+([A-Z][A-Z0-9-]{1,6})\s+#?([A-Za-z]{0,3}\d+[a-zA-Z]?(?:\/\d+)?)$/;
 
 function parseDecklistLine(line) {
   // The longest card name is under 150 characters. Bounding the line bounds the

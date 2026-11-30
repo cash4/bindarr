@@ -1034,9 +1034,50 @@ async function initDb() {
   // which a call next to the card_lists tables only reached on the second boot.
   await require('../utils/wishlistMigration').migrateLegacyWishlists();
 
+  // Custom per-game finishes/parallels + CardSight parallels metadata on card_cache,
+  // and relax the legacy 5-value CHECK on collection.printing so custom finishes
+  // (Chrome, Refractor, Etched Foil, Gold /50, ...) can be stored cleanly.
+  await run(schema.custom_finishes);
+  await addColumns('card_cache', { parallels_json: `TEXT DEFAULT ''` });
+  await relaxCollectionPrintingConstraint();
+
   // Last: this release has now brought the file up to date. Not written when a
   // step above throws, so the next boot still knows the migration is unfinished.
   await run(`PRAGMA user_version = ${releaseMarker(SCHEMA_RELEASE)}`);
+}
+
+// Existing databases created before custom finishes carry
+// `CHECK(printing IN ('Normal', 'Holofoil', 'Reverse Holofoil', '1st Edition', 'Promo'))`
+// on `collection`. SQLite cannot alter a CHECK constraint in place, so rebuild
+// the table once with `CHECK(length(trim(printing)) BETWEEN 1 AND 60)`, keeping
+// every column, row, and index intact.
+async function relaxCollectionPrintingConstraint() {
+  const tbl = await get(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'collection'`);
+  if (!tbl || !/CHECK\s*\(\s*printing\s+IN\s*\(/i.test(tbl.sql)) return;
+  const newSql = tbl.sql
+    .replace(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"?collection"?/i, 'CREATE TABLE collection_printing_migrated')
+    .replace(/CHECK\s*\(\s*printing\s+IN\s*\([^)]+\)\s*\)/i, 'CHECK(length(trim(printing)) BETWEEN 1 AND 60)');
+  if (newSql === tbl.sql) return;
+
+  const indexes = await all(
+    `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'collection' AND sql IS NOT NULL`
+  );
+  await run(`PRAGMA foreign_keys = OFF`);
+  try {
+    await withTransaction(async () => {
+      await run(`DROP TABLE IF EXISTS collection_printing_migrated`);
+      await run(newSql);
+      await run(`INSERT INTO collection_printing_migrated SELECT * FROM collection`);
+      await run(`DROP TABLE collection`);
+      await run(`ALTER TABLE collection_printing_migrated RENAME TO collection`);
+      for (const idx of indexes) {
+        await run(idx.sql);
+      }
+    });
+    console.log('Migrated collection.printing constraint to support custom finishes.');
+  } finally {
+    await run(`PRAGMA foreign_keys = ON`);
+  }
 }
 
 // The rest of the pre-compartment upgrade started at the top of initDb: copy the

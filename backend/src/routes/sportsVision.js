@@ -13,7 +13,7 @@ const db = require('../db');
 const cardArt = require('../cardArt');
 const { cardsightFetch: sharedCardsightFetch } = require('../utils/cardsightRateLimit');
 const { readQuantity } = require('../utils/requestBounds');
-const { CONDITIONS, PRINTINGS, GRADERS } = require('./collection/shared');
+const { CONDITIONS, isValidPrinting, GRADERS } = require('./collection/shared');
 
 const router = express.Router();
 
@@ -678,7 +678,9 @@ router.post('/cards', async (req, res) => {
     if (parsedQty.error) return res.status(400).json({ error: parsedQty.error });
     const qty = parsedQty.value;
     const condition = CONDITIONS.includes(body.condition) ? body.condition : 'Near Mint';
-    const printing = PRINTINGS.includes(body.printing) ? body.printing : (parallel && parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal');
+    const printing = isValidPrinting(body.printing)
+      ? String(body.printing).trim()
+      : (parallel && parallel.toLowerCase() !== 'base' ? parallel.slice(0, 60) : 'Normal');
     const grader = GRADERS.includes(body.grader) ? body.grader : 'Raw';
     const rawGrade = body.grade !== '' && body.grade != null ? Number(body.grade) : NaN;
     const grade = grader !== 'Raw' && Number.isFinite(rawGrade) && rawGrade >= 1 && rawGrade <= 10 ? rawGrade : null;
@@ -1433,6 +1435,17 @@ router.post('/sets/import-cardsight', async (req, res) => {
         const numSlug = slugify(number || `row-${i + 1}`);
         const cardId = `${setId}-${numSlug}`;
         const attrs = Array.isArray(c.attributes) ? c.attributes.map(a => cleanText(a, 40)).filter(Boolean) : [];
+        const parallels = Array.isArray(c.parallels)
+          ? c.parallels
+              .map(p => ({
+                id: cleanText(p?.id, 80) || undefined,
+                name: cleanText(p?.name, 60),
+                numberedTo: Number(p?.numberedTo) > 0 ? Number(p.numberedTo) : undefined,
+              }))
+              .filter(p => p.name)
+              .slice(0, 40)
+          : [];
+        const parallelsJson = parallels.length ? JSON.stringify(parallels) : '';
         const csCardId = UUID_RE.test(cleanText(c.id, 80)) ? cleanText(c.id, 80) : '';
         const imageUrl = csCardId ? `/api/card-art/cardsight/${encodeURIComponent(csCardId)}.jpg` : '';
         const priceTrend = csCardId && priceByCsId.has(csCardId) ? priceByCsId.get(csCardId) : 0;
@@ -1441,8 +1454,8 @@ router.post('/sets/import-cardsight', async (req, res) => {
         await db.run(
           `INSERT INTO card_cache (
              id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
-             image_url, price_trend, price_currency, game, language
-           ) VALUES (?, ?, ?, ?, ?, 'Base', ?, ?, ?, ?, ?, 'USD', 'sports', 'English')
+             image_url, price_trend, price_currency, game, language, parallels_json
+           ) VALUES (?, ?, ?, ?, ?, 'Base', ?, ?, ?, ?, ?, 'USD', 'sports', 'English', ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              supertype = excluded.supertype,
@@ -1451,10 +1464,11 @@ router.post('/sets/import-cardsight', async (req, res) => {
              set_name = excluded.set_name,
              number = excluded.number,
              image_url = COALESCE(NULLIF(card_cache.image_url, ''), excluded.image_url),
-             price_trend = CASE WHEN excluded.price_trend > 0 THEN excluded.price_trend ELSE card_cache.price_trend END`,
+             price_trend = CASE WHEN excluded.price_trend > 0 THEN excluded.price_trend ELSE card_cache.price_trend END,
+             parallels_json = CASE WHEN excluded.parallels_json <> '' THEN excluded.parallels_json ELSE card_cache.parallels_json END`,
           [
             cardId, player, sport, JSON.stringify(attrs), JSON.stringify([sport]),
-            setId, setName, number, imageUrl, priceTrend,
+            setId, setName, number, imageUrl, priceTrend, parallelsJson,
           ]
         );
         count += 1;

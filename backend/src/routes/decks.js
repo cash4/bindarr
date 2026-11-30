@@ -8,6 +8,8 @@ const {
   DeckAllocationError, deckAvailability, locationsFor, checkoutDeck, returnDeck, deleteDeck, syncDeckAllocation,
 } = require('../utils/deckAllocation');
 const scryfallApi = require('../scryfallApi');
+const setListing = require('../setListing');
+const { numberKey } = require('../utils/setCompletion');
 const { parseManaboxText, parseDecklistLine } = require('../utils/csvMappers');
 
 const router = express.Router();
@@ -36,22 +38,69 @@ async function resolveDecklistLines(text, game) {
   // Lower-cased the way SQLite's LOWER() does it: ASCII letters only.
   const lower = (v) => String(v || '').replace(/[A-Z]/g, c => c.toLowerCase());
   const CHUNK = 300;
+
+  // Map set codes & PTCGO codes (e.g. OBF -> sv3, SV08 -> sv8) to canonical set_ids.
+  const setAlias = new Map();
+  const gameSets = await db.all(`SELECT id, ptcgo_code FROM sets WHERE game = ?`, [game]);
+  for (const s of gameSets) {
+    const idLow = lower(s.id);
+    setAlias.set(idLow, idLow);
+    const bare = idLow.replace(/^[a-z]+-/, '');
+    if (bare && bare !== idLow && !setAlias.has(bare)) setAlias.set(bare, idLow);
+    if (s.ptcgo_code) setAlias.set(lower(s.ptcgo_code), idLow);
+  }
+  const canonicalSet = (code) => {
+    const k = lower(code);
+    return setAlias.get(k) || k;
+  };
+
   const byPrinting = new Map();
-  const printings = [...new Set(lines.filter(p => p.set_code && p.collector_number)
-    .map(p => JSON.stringify([lower(p.set_code), String(p.collector_number)])))].map(k => JSON.parse(k));
-  for (let i = 0; i < printings.length; i += CHUNK) {
-    const part = printings.slice(i, i + CHUNK);
-    const rows = await db.all(
-      `SELECT id, LOWER(set_id) AS set_key, number FROM card_cache
-        WHERE game = ? AND (LOWER(set_id), number) IN (VALUES ${part.map(() => '(?, ?)').join(', ')})
-        ORDER BY language = 'English' DESC, rowid`,
-      [game, ...part.flat()]
-    );
-    for (const r of rows) {
-      const key = JSON.stringify([r.set_key, r.number]);
-      if (!byPrinting.has(key)) byPrinting.set(key, r.id);
+  const loadCachedSetRows = async (setIds) => {
+    for (let i = 0; i < setIds.length; i += CHUNK) {
+      const part = setIds.slice(i, i + CHUNK);
+      const rows = await db.all(
+        `SELECT id, LOWER(set_id) AS set_key, number FROM card_cache
+          WHERE game = ? AND LOWER(set_id) IN (${part.map(() => '?').join(', ')})
+          ORDER BY language = 'English' DESC, rowid`,
+        [game, ...part]
+      );
+      for (const r of rows) {
+        const nk = numberKey(r.number);
+        const exactKey = JSON.stringify([r.set_key, String(r.number || '').toLowerCase()]);
+        const normKey = JSON.stringify([r.set_key, nk]);
+        if (!byPrinting.has(exactKey)) byPrinting.set(exactKey, r.id);
+        if (nk && !byPrinting.has(normKey)) byPrinting.set(normKey, r.id);
+      }
+    }
+  };
+
+  const requestedSets = [...new Set(
+    lines.filter(p => p.set_code && p.collector_number).map(p => canonicalSet(p.set_code))
+  )];
+  if (requestedSets.length) {
+    await loadCachedSetRows(requestedSets);
+    // If any requested set+number isn't cached yet, hydrate that set from its
+    // provider (best-effort) so exact printings resolve instead of falling back.
+    if (setListing.supports(game)) {
+      const missingSets = [...new Set(
+        lines
+          .filter(p => p.set_code && p.collector_number)
+          .filter(p => {
+            const sk = canonicalSet(p.set_code);
+            return !byPrinting.has(JSON.stringify([sk, String(p.collector_number).toLowerCase()]))
+              && !byPrinting.has(JSON.stringify([sk, numberKey(p.collector_number)]));
+          })
+          .map(p => canonicalSet(p.set_code))
+      )];
+      if (missingSets.length) {
+        for (const sid of missingSets.slice(0, 10)) {
+          await setListing.getListing(game, sid, 'en').catch(() => null);
+        }
+        await loadCachedSetRows(missingSets);
+      }
     }
   }
+
   const byName = new Map();
   const names = [...new Set(lines.map(p => lower(p.name)).filter(Boolean))];
   for (let i = 0; i < names.length; i += CHUNK) {
@@ -66,8 +115,10 @@ async function resolveDecklistLines(text, game) {
   }
   const out = [];
   for (const p of lines) {
-    const printing = p.set_code && p.collector_number
-      ? byPrinting.get(JSON.stringify([lower(p.set_code), String(p.collector_number)]))
+    const sk = p.set_code ? canonicalSet(p.set_code) : null;
+    const printing = sk && p.collector_number
+      ? (byPrinting.get(JSON.stringify([sk, String(p.collector_number).toLowerCase()]))
+        || byPrinting.get(JSON.stringify([sk, numberKey(p.collector_number)])))
       : null;
     const cardId = printing || byName.get(lower(p.name));
     if (cardId) out.push([cardId, p.quantity]);

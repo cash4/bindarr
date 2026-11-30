@@ -3,6 +3,8 @@ import { Camera, Sparkles, Upload, X, Plus, RotateCcw, CheckCircle2, Info, ScanL
 import { useT } from '../utils/i18n';
 import { fetchJson, sendJson, isAbortError } from '../utils/request';
 import { isGameEnabled } from '../utils/games';
+import { printingLabel } from '../utils/cardOptions';
+import { useFinishes } from '../utils/useCustomFinishes';
 import { requestDetect, DETECT_W } from '../utils/cardDetector';
 import { localDewarpCard } from './scanner/scanFrame';
 import SportsLiveScanner from './SportsLiveScanner';
@@ -10,7 +12,6 @@ import SportsSetManager from './SportsSetManager';
 
 const SPORTS = ['Baseball', 'Basketball', 'Football', 'Hockey', 'Soccer', 'Other'];
 const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
-const PRINTINGS = ['Normal', 'Holofoil', 'Reverse Holofoil', 'Foil', 'Etched Foil'];
 const GRADERS = ['Raw', 'PSA', 'BGS', 'CGC', 'SGC', 'TAG'];
 
 const MAX_IMAGE_DIM = 1400;
@@ -195,6 +196,9 @@ export default function SportsScanner({ active = true, onAddSuccess, onOpenSet, 
   const [suggestions, setSuggestions] = useState([]);
   const [error, setError] = useState('');
   const [form, setForm] = useState(EMPTY_FORM);
+  const { finishes: sportsFinishes, addFinish: addSportsFinish } = useFinishes('sports');
+  const [addingCustomFinish, setAddingCustomFinish] = useState(false);
+  const [customFinishDraft, setCustomFinishDraft] = useState('');
   const [recent, setRecent] = useState([]);
 
   // CSV Set Checklist import state
@@ -268,7 +272,7 @@ export default function SportsScanner({ active = true, onAddSuccess, onOpenSet, 
         is_rookie: Boolean(c.is_rookie),
         is_auto: Boolean(c.is_auto),
         is_relic: Boolean(c.is_relic),
-        printing: parallel.toLowerCase() !== 'base' ? 'Holofoil' : 'Normal',
+        printing: parallel.toLowerCase() !== 'base' ? parallel : 'Normal',
         market_value: c.market_value != null ? String(c.market_value) : prev.market_value,
         grader: c.grader || prev.grader,
         grade: c.grade != null ? String(c.grade) : prev.grade,
@@ -339,8 +343,7 @@ export default function SportsScanner({ active = true, onAddSuccess, onOpenSet, 
     setForm((prev) => ({ ...EMPTY_FORM, sport: prev.sport }));
   };
 
-  const handleSave = async (e) => {
-    e.preventDefault();
+  const saveCard = async ({ keepForm = false } = {}) => {
     if (!form.player.trim()) {
       setError(t('sports.errPlayerRequired'));
       return;
@@ -365,12 +368,22 @@ export default function SportsScanner({ active = true, onAddSuccess, onOpenSet, 
         fallback_used: !!identifiedBy?.fallbackUsed,
       }, ...prev].slice(0, 8));
       onAddSuccess && onAddSuccess();
-      resetForm();
+      if (keepForm) {
+        // Keep player/set/number/photo so another parallel/finish can be logged in 2 taps.
+        setForm((prev) => ({ ...prev, serial_number: '', purchase_price: '', market_value: '', cert_number: '', notes: '' }));
+      } else {
+        resetForm();
+      }
     } catch (err) {
       setError(err.message || t('sports.errSave'));
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSave = (e) => {
+    e.preventDefault();
+    saveCard({ keepForm: false });
   };
 
   const handleCsvFile = (e) => {
@@ -843,10 +856,62 @@ export default function SportsScanner({ active = true, onAddSuccess, onOpenSet, 
               id="sports-printing"
               className="select-control"
               value={form.printing}
-              onChange={(e) => setField('printing', e.target.value)}
+              onChange={(e) => {
+                if (e.target.value === '__add_custom__') {
+                  setAddingCustomFinish(true);
+                } else {
+                  setAddingCustomFinish(false);
+                  setField('printing', e.target.value);
+                }
+              }}
             >
-              {PRINTINGS.map((p) => <option key={p} value={p}>{p}</option>)}
+              {(form.printing && !sportsFinishes.some(p => p.value === form.printing)
+                ? [...sportsFinishes, { value: form.printing, label: form.printing }]
+                : sportsFinishes
+              ).map((p) => <option key={p.value} value={p.value}>{printingLabel(t, p.value, 'sports')}</option>)}
+              <option value="__add_custom__">+ {t('printing.addCustom')}</option>
             </select>
+            {addingCustomFinish && (
+              <div style={{ display: 'flex', gap: '0.35rem', marginTop: '0.35rem' }}>
+                <input
+                  type="text"
+                  className="input-control"
+                  maxLength={60}
+                  placeholder={t('printing.customPlaceholder')}
+                  value={customFinishDraft}
+                  onChange={(e) => setCustomFinishDraft(e.target.value)}
+                  onKeyDown={async (e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const clean = customFinishDraft.trim();
+                      if (clean) {
+                        try { await addSportsFinish(clean); } catch { /* ignore */ }
+                        setField('printing', clean);
+                      }
+                      setCustomFinishDraft('');
+                      setAddingCustomFinish(false);
+                    }
+                  }}
+                  style={{ flex: 1, fontSize: '0.78rem', padding: '0.28rem 0.45rem' }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: '0.74rem', padding: '0.28rem 0.5rem' }}
+                  onClick={async () => {
+                    const clean = customFinishDraft.trim();
+                    if (clean) {
+                      try { await addSportsFinish(clean); } catch { /* ignore */ }
+                      setField('printing', clean);
+                    }
+                    setCustomFinishDraft('');
+                    setAddingCustomFinish(false);
+                  }}
+                >
+                  {t('common.save')}
+                </button>
+              </div>
+            )}
           </div>
           <div>
             <label style={fieldLabelStyle} htmlFor="sports-paid">{t('sports.purchasePrice')}</label>
@@ -947,6 +1012,10 @@ export default function SportsScanner({ active = true, onAddSuccess, onOpenSet, 
           <button type="button" className="btn btn-secondary" onClick={resetForm} disabled={saving || identifying}>
             <RotateCcw size={15} />
             <span>{t('sports.reset')}</span>
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => saveCard({ keepForm: true })} disabled={saving || identifying}>
+            <Plus size={15} />
+            <span>{t('sports.addKeepBtn')}</span>
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving || identifying}>
             <Plus size={16} />

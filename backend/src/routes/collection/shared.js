@@ -62,6 +62,9 @@ const GRADERS = ['Raw', 'PSA', 'BGS', 'CGC', 'SGC', 'TAG'];
 // a value outside them fails at the INSERT/UPDATE, which surfaced as a 500.
 const CONDITIONS = ['Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'];
 const PRINTINGS = ['Normal', 'Holofoil', 'Reverse Holofoil', '1st Edition', 'Promo'];
+function isValidPrinting(value) {
+  return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 60;
+}
 // What a request may say for list_type. Every copy is 'collection': wanted cards
 // live on the Lists feature's default Wishlist (utils/defaultWishlist.js), not in
 // the collection. 'wishlist' is still accepted because older apps send it to move
@@ -152,6 +155,7 @@ module.exports = {
   GRADERS,
   CONDITIONS,
   PRINTINGS,
+  isValidPrinting,
   LIST_TYPES,
   moveCopiesToWishlist,
   readPurchasePrice,

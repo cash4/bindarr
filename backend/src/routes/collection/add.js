@@ -10,7 +10,7 @@ const { rebalanceCompartments } = require('../../utils/compartmentSort');
 const { placeCopies, describePlacement } = require('../../utils/collectionHelpers');
 const { readQuantity } = require('../../utils/requestBounds');
 const { wantCards } = require('../../utils/defaultWishlist');
-const { AddCardError, GRADERS, CONDITIONS, PRINTINGS, LIST_TYPES, readPurchasePrice, ownsSealedUnit } = require('./shared');
+const { AddCardError, GRADERS, CONDITIONS, isValidPrinting, LIST_TYPES, readPurchasePrice, ownsSealedUnit } = require('./shared');
 
 // The provider-facing half of an add: hydrate a thin cached row, fetch an
 // uncached card, swap to the printing in `language`, learn its English name.
@@ -76,8 +76,8 @@ function checkAddBody(body) {
   if (!CONDITIONS.includes(condition)) {
     throw new AddCardError(400, `Invalid condition. One of: ${CONDITIONS.join(', ')}`);
   }
-  if (!PRINTINGS.includes(printing)) {
-    throw new AddCardError(400, `Invalid printing. One of: ${PRINTINGS.join(', ')}`);
+  if (!isValidPrinting(printing)) {
+    throw new AddCardError(400, 'Printing/finish must be 1 to 60 characters.');
   }
   if (!LIST_TYPES.includes(list_type)) {
     throw new AddCardError(400, `Invalid list_type. One of: ${LIST_TYPES.join(', ')}`);

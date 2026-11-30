@@ -11,7 +11,7 @@ const { compartmentLabel, rebalanceCompartmentByScheme } = require('../../utils/
 const { checkedOutAllocation, resolveCompartmentAndPosition, describePlacement, reconcileIdenticalRows, setTileQuantity, tileMembers, ownedLocation, ownedCompartment } = require('../../utils/collectionHelpers');
 const { readQuantity } = require('../../utils/requestBounds');
 const { trashEntries } = require('../../utils/collectionTrash');
-const { conflictingSealedLinks, GRADERS, CONDITIONS, PRINTINGS, LIST_TYPES, moveCopiesToWishlist, readPurchasePrice, readAddedAt, ownsSealedUnit, cardIdForLanguage } = require('./shared');
+const { conflictingSealedLinks, GRADERS, CONDITIONS, isValidPrinting, LIST_TYPES, moveCopiesToWishlist, readPurchasePrice, readAddedAt, ownsSealedUnit, cardIdForLanguage } = require('./shared');
 
 // A refusal decided inside updateEntry's transaction: thrown so the transaction
 // rolls back, answered with its own status and body.
@@ -454,7 +454,7 @@ async function updateEntry(req, res) {
     if (qty.error) return res.status(400).json({ error: qty.error });
     const requestedQty = qty.value;
     if (condition !== undefined && !CONDITIONS.includes(condition)) return res.status(400).json({ error: 'Invalid condition' });
-    if (printing !== undefined && !PRINTINGS.includes(printing)) return res.status(400).json({ error: 'Invalid printing' });
+    if (printing !== undefined && !isValidPrinting(printing)) return res.status(400).json({ error: 'Invalid printing' });
     // Stored as given, these used to put a copy on a list nothing reads, or under a
     // game nothing groups it with.
     if (list_type !== undefined && !LIST_TYPES.includes(list_type)) {
