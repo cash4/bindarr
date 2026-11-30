@@ -130,7 +130,7 @@ async function resolveDecklistDetailed(text, game) {
   )];
   if (requestedSets.length) {
     await loadCachedSetRows(requestedSets);
-    const missingLines = lines.filter(p => p.set_code && p.collector_number && !findPrinting(p.set_code, p.collector_number));
+    let missingLines = lines.filter(p => p.set_code && p.collector_number && !findPrinting(p.set_code, p.collector_number));
     if (missingLines.length) {
       if (game === 'mtg') {
         // Batch-fetch exact (set, collector_number) printings from Scryfall (75/req),
@@ -139,11 +139,24 @@ async function resolveDecklistDetailed(text, game) {
           name: p.name,
           set_id: p.set_code,
           number: p.collector_number,
-        }))).catch(() => null);
+        }))).catch((err) => {
+          console.warn('MTG bulkFetchByIdentifier failed during decklist resolve:', err.message);
+          return null;
+        });
         if (fetched && Array.isArray(fetched.cards) && fetched.cards.length) {
           await scryfallApi.cacheCards(fetched.cards).catch(() => null);
           const refreshedSets = [...new Set(missingLines.flatMap(p => candidateSetsFor(p.set_code)))];
           await loadCachedSetRows(refreshedSets);
+        }
+        // If anything is still missing (e.g. a batch timed out), fall back to set listings
+        // for up to 6 missing sets so precon/Commander imports still get exact printings.
+        missingLines = lines.filter(p => p.set_code && p.collector_number && !findPrinting(p.set_code, p.collector_number));
+        if (missingLines.length && setListing.supports(game)) {
+          const missingSets = [...new Set(missingLines.map(p => canonicalSet(p.set_code)))];
+          for (const sid of missingSets.slice(0, 6)) {
+            await setListing.getListing(game, sid, 'en').catch(() => null);
+          }
+          await loadCachedSetRows(missingSets);
         }
       } else if (setListing.supports(game)) {
         const missingSets = [...new Set(missingLines.map(p => canonicalSet(p.set_code)))];
@@ -167,6 +180,15 @@ async function resolveDecklistDetailed(text, game) {
     return out;
   };
   const byName = new Map();
+  // Never let non-playable MTG Art Series / Token / Emblem cards hijack a decklist
+  // name lookup (e.g. "Island" matching "Avatar: the Last Airbender Art Series #51"
+  // or "Jubilation" matching "Lorwyn Eclipsed Art Series #48").
+  const playableFilter = game === 'mtg'
+    ? `AND COALESCE(set_name, '') NOT LIKE '%Art Series%'
+       AND COALESCE(subtypes, '') NOT LIKE '%"Token"%'
+       AND COALESCE(subtypes, '') NOT LIKE '%"Emblem"%'
+       AND COALESCE(subtypes, '') NOT IN ('["Card"]', '["Card","Card"]')`
+    : '';
   const loadCachedNames = async (nameList) => {
     for (let i = 0; i < nameList.length; i += CHUNK) {
       const part = nameList.slice(i, i + CHUNK);
@@ -174,6 +196,7 @@ async function resolveDecklistDetailed(text, game) {
         `SELECT id, name, set_id, set_name, number, image_url, LOWER(name) AS name_key
            FROM card_cache
           WHERE game = ? AND LOWER(name) IN (${part.map(() => '?').join(', ')})
+            ${playableFilter}
           ORDER BY rowid`,
         [game, ...part]
       );
