@@ -26,7 +26,7 @@ const RULE_COLUMNS = 'id, name, supertype, subtypes, types, game, oracle_id, ora
 //      basics and cards that say otherwise are exempt).
 // Lowering a count always passes: a deck left over a limit (copies sold since, a
 // format changed under it) has to be fixable one click at a time.
-async function validateDeckAddition({ deckId, userId, cardId, newQty, dbClient }) {
+async function validateDeckAddition({ deckId, userId, cardId, newQty, allowUnowned = false, dbClient }) {
   const client = dbClient || db;
   const qty = parseInt(newQty, 10);
   if (!Number.isFinite(qty) || qty < 0) return { ok: false, error: 'Invalid quantity' };
@@ -52,21 +52,23 @@ async function validateDeckAddition({ deckId, userId, cardId, newQty, dbClient }
   const current = deckRows.filter(r => r.card_id === cardId).reduce((s, r) => s + r.quantity, 0);
   if (qty <= current) return { ok: true };
 
-  const owned = await client.all(
-    `SELECT c.card_id, c.quantity, cc.name, cc.oracle_id
-     FROM collection c JOIN card_cache cc ON c.card_id = cc.id
-     WHERE c.user_id = ? AND c.list_type = 'collection'
-       AND (c.card_id = ? OR (? = 1 AND (cc.name = ? OR cc.oracle_id = ?)))`,
-    [userId, cardId, anyPrinting ? 1 : 0, card.name, card.oracle_id]
-  );
-  const ownedQty = owned
-    .filter(o => rules.sameCard(card, o, game, anyPrinting))
-    .reduce((s, o) => s + (o.quantity || 0), 0);
-  const sharing = deckRows
-    .filter(r => r.card_id !== cardId && rules.sameCard(card, r, game, anyPrinting))
-    .reduce((s, r) => s + r.quantity, 0);
-  if (sharing + qty > ownedQty) {
-    return { ok: false, error: `You only own ${ownedQty} ${ownedQty === 1 ? 'copy' : 'copies'} of ${card.name}.` };
+  if (!allowUnowned) {
+    const owned = await client.all(
+      `SELECT c.card_id, c.quantity, cc.name, cc.oracle_id
+       FROM collection c JOIN card_cache cc ON c.card_id = cc.id
+       WHERE c.user_id = ? AND c.list_type = 'collection'
+         AND (c.card_id = ? OR (? = 1 AND (cc.name = ? OR cc.oracle_id = ?)))`,
+      [userId, cardId, anyPrinting ? 1 : 0, card.name, card.oracle_id]
+    );
+    const ownedQty = owned
+      .filter(o => rules.sameCard(card, o, game, anyPrinting))
+      .reduce((s, o) => s + (o.quantity || 0), 0);
+    const sharing = deckRows
+      .filter(r => r.card_id !== cardId && rules.sameCard(card, r, game, anyPrinting))
+      .reduce((s, r) => s + r.quantity, 0);
+    if (sharing + qty > ownedQty) {
+      return { ok: false, error: `You only own ${ownedQty} ${ownedQty === 1 ? 'copy' : 'copies'} of ${card.name}.` };
+    }
   }
 
   // Copies of the same NAME already in the deck under a different card_id

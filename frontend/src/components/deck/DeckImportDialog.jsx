@@ -1,15 +1,34 @@
+import { useState } from 'react';
 import { X } from 'lucide-react';
 import Modal from '../Modal';
 import { useT } from '../../utils/i18n';
 
+function gameHintKey(game) {
+  if (game === 'mtg') return 'deck.pasteDecklistHintMtg';
+  if (game === 'lorcana') return 'deck.pasteDecklistHintLorcana';
+  if (game === 'pokemon') return 'deck.pasteDecklistHintPokemon';
+  return 'deck.pasteDecklistHint';
+}
+
+function gamePlaceholderKey(game) {
+  if (game === 'mtg') return 'deck.importPlaceholderMtg';
+  if (game === 'lorcana') return 'deck.importPlaceholderLorcana';
+  if (game === 'pokemon') return 'deck.importPlaceholderPokemon';
+  return 'deck.importPlaceholder';
+}
+
 // The import dialog: a pasted decklist, resolved server-side by set code +
 // collector number (with name fallback) and compared against the collection,
-// then the owned cards added to the open deck.
+// then imported into the open deck (either all matched cards or owned only).
 export default function DeckImportDialog({
   activeDeck, importText, setImportText, importComparison, setImportComparison,
   comparingImport, setComparingImport, setShowImportModal, showToast, loadDeckDetails,
 }) {
   const { t } = useT();
+  const [includeUnowned, setIncludeUnowned] = useState(true);
+  const [importing, setImporting] = useState(false);
+
+  const deckGame = activeDeck?.game || 'pokemon';
 
   const resolveDecklist = async () => {
     const res = await fetch(`/api/decks/${activeDeck.id}/resolve-import`, {
@@ -37,7 +56,7 @@ export default function DeckImportDialog({
   };
 
   const handleImportDeck = async () => {
-    if (!activeDeck) return;
+    if (!activeDeck || importing) return;
     let items = importComparison;
     if (!items) {
       if (!importText.trim()) return;
@@ -51,39 +70,53 @@ export default function DeckImportDialog({
       }
       setComparingImport(false);
     }
-    const itemsToImport = items.filter(item => item.card && item.ownedQty > 0);
-    if (itemsToImport.length === 0) {
-      showToast(t('deck.errNoMatches'));
+
+    const payloadItems = items
+      .filter(item => item.card && (includeUnowned || item.ownedQty > 0))
+      .map(item => ({
+        card_id: item.card.id,
+        quantity: includeUnowned ? item.requestedQty : Math.min(item.requestedQty, item.ownedQty),
+      }))
+      .filter(item => item.quantity > 0);
+
+    if (payloadItems.length === 0) {
+      showToast(includeUnowned ? t('deck.errNoCatalogMatches') : t('deck.errNoMatches'));
       return;
     }
 
-    // Counts only the adds the server took: a card the deck's rules refuse (a
-    // copy limit, another game) answers 400, and is not "imported".
-    let addedCount = 0;
-    for (const item of itemsToImport) {
-      try {
-        const addQty = Math.min(item.requestedQty, item.ownedQty);
-        const added = await fetch(`/api/decks/${activeDeck.id}/cards`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ card_id: item.card.id, quantity: addQty })
-        });
-        if (added.ok) addedCount++;
-      } catch (err) {
-        console.error(err);
+    setImporting(true);
+    try {
+      const res = await fetch(`/api/decks/${activeDeck.id}/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: payloadItems, include_unowned: includeUnowned }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(body.error || t('deck.errNoMatches'));
+        return;
       }
-    }
-
-    if (addedCount > 0) {
-      showToast(t('deck.imported', { count: addedCount }));
-      await loadDeckDetails(activeDeck.id);
-      setImportText('');
-      setImportComparison(null);
-      setShowImportModal(false);
-    } else {
+      const addedCount = Number(body.imported) || 0;
+      if (addedCount > 0) {
+        showToast(t('deck.imported', { count: addedCount }));
+        await loadDeckDetails(activeDeck.id);
+        setImportText('');
+        setImportComparison(null);
+        setShowImportModal(false);
+      } else {
+        showToast(body.skipped?.[0]?.error || t('deck.errNoMatches'));
+      }
+    } catch (err) {
+      console.error(err);
       showToast(t('deck.errNoMatches'));
+    } finally {
+      setImporting(false);
     }
   };
+
+  const importableCount = importComparison
+    ? importComparison.filter(item => item.card && (includeUnowned || item.ownedQty > 0)).length
+    : 0;
 
   return (
     <Modal onClose={() => { setShowImportModal(false); setImportComparison(null); }} label={t('deck.importTitle')} dirty={!!importText.trim()} closeOnBackdrop={false}
@@ -92,12 +125,12 @@ export default function DeckImportDialog({
           <X size={16} />
         </button>
         <h3 style={{ fontSize: '1.2rem', color: 'var(--text-strong)', marginBottom: '0.5rem' }}>{t('deck.importTitle')}</h3>
-        <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>{t('deck.pasteDecklistHint')}</p>
+        <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>{t(gameHintKey(deckGame))}</p>
         
         <textarea
           className="input-control"
           style={{ width: '100%', minHeight: '120px', maxHeight: '180px', fontFamily: 'monospace', fontSize: '0.8rem', resize: 'vertical' }}
-          placeholder={t('deck.importPlaceholder')}
+          placeholder={t(gamePlaceholderKey(deckGame))}
           value={importText}
           onChange={e => { setImportText(e.target.value); setImportComparison(null); }}
         />
@@ -117,48 +150,86 @@ export default function DeckImportDialog({
               </span>
             </div>
             <div style={{ background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border-glass)', borderRadius: 'var(--radius-sm)', padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.4rem', maxHeight: '180px', overflowY: 'auto' }}>
-              {importComparison.map((item, idx) => (
-                <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem', padding: '0.25rem 0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
-                  <span style={{ color: 'var(--text-strong)', fontWeight: 600 }}>
-                    {item.card ? item.card.name : item.rawName}
-                    {(item.setCode || item.card?.set_id) && (
-                      <span style={{ fontWeight: 400, color: 'var(--text-muted)', marginLeft: '0.35rem', fontSize: '0.68rem' }}>
-                        {item.card
-                          ? `${String(item.card.set_id || '').toUpperCase()} #${item.card.number || ''}`
-                          : `${item.setCode}${item.collectorNumber ? ` #${item.collectorNumber}` : ''}`}
-                      </span>
-                    )}
-                  </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>{t('deck.reqQuantity', { count: item.requestedQty })}</span>
-                    <span style={{
-                      padding: '2px 6px',
-                      borderRadius: '10px',
-                      fontWeight: 700,
-                      fontSize: '0.65rem',
-                      background: item.status === 'full' ? 'rgba(74, 222, 128, 0.15)' : item.status === 'partial' ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                      color: item.status === 'full' ? 'var(--type-grass)' : item.status === 'partial' ? 'var(--accent-yellow)' : 'var(--accent-red)',
-                      border: item.status === 'full' ? '1px solid rgba(74, 222, 128, 0.3)' : item.status === 'partial' ? '1px solid rgba(234, 179, 8, 0.3)' : '1px solid rgba(239, 68, 68, 0.3)'
-                    }}>
-                      {item.status === 'full'
-                        ? t('deck.importOwned', { count: item.ownedQty })
-                        : item.status === 'partial'
-                          ? t('deck.importPartial', { owned: item.ownedQty, requested: item.requestedQty })
-                          : t('deck.importMissing')}
+              {importComparison.map((item, idx) => {
+                const unmatched = !item.card;
+                return (
+                  <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem', padding: '0.25rem 0.5rem', background: 'rgba(255,255,255,0.02)', borderRadius: '4px' }}>
+                    <span style={{ color: unmatched ? 'var(--text-muted)' : 'var(--text-strong)', fontWeight: 600 }}>
+                      {item.card ? item.card.name : item.rawName}
+                      {(item.setCode || item.card?.set_id) && (
+                        <span style={{ fontWeight: 400, color: 'var(--text-muted)', marginLeft: '0.35rem', fontSize: '0.68rem' }}>
+                          {item.card
+                            ? `${String(item.card.set_id || '').toUpperCase()} #${item.card.number || ''}`
+                            : `${item.setCode}${item.collectorNumber ? ` #${item.collectorNumber}` : ''}`}
+                        </span>
+                      )}
                     </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>{t('deck.reqQuantity', { count: item.requestedQty })}</span>
+                      <span style={{
+                        padding: '2px 6px',
+                        borderRadius: '10px',
+                        fontWeight: 700,
+                        fontSize: '0.65rem',
+                        background: unmatched
+                          ? 'rgba(148, 163, 184, 0.15)'
+                          : item.status === 'full'
+                            ? 'rgba(74, 222, 128, 0.15)'
+                            : item.status === 'partial'
+                              ? 'rgba(234, 179, 8, 0.15)'
+                              : 'rgba(239, 68, 68, 0.15)',
+                        color: unmatched
+                          ? 'var(--text-muted)'
+                          : item.status === 'full'
+                            ? 'var(--type-grass)'
+                            : item.status === 'partial'
+                              ? 'var(--accent-yellow)'
+                              : 'var(--accent-red)',
+                        border: unmatched
+                          ? '1px solid rgba(148, 163, 184, 0.3)'
+                          : item.status === 'full'
+                            ? '1px solid rgba(74, 222, 128, 0.3)'
+                            : item.status === 'partial'
+                              ? '1px solid rgba(234, 179, 8, 0.3)'
+                              : '1px solid rgba(239, 68, 68, 0.3)'
+                      }}>
+                        {unmatched
+                          ? t('deck.importNotFound')
+                          : item.status === 'full'
+                            ? t('deck.importOwned', { count: item.ownedQty })
+                            : item.status === 'partial'
+                              ? t('deck.importPartial', { owned: item.ownedQty, requested: item.requestedQty })
+                              : t('deck.importMissing')}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.8rem', color: 'var(--text-secondary)', cursor: 'pointer', marginTop: '0.25rem' }}>
+              <input
+                type="checkbox"
+                checked={includeUnowned}
+                onChange={e => setIncludeUnowned(e.target.checked)}
+                style={{ accentColor: 'var(--accent-blue)' }}
+              />
+              <span>{t('deck.includeUnowned')}</span>
+            </label>
           </div>
         )}
 
         <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
           <button className="btn btn-secondary" style={{ flex: 1 }} onClick={() => { setShowImportModal(false); setImportComparison(null); }}>{t('common.cancel')}</button>
           {!importComparison ? (
-            <button className="btn btn-primary" style={{ flex: 1 }} onClick={handleCompareImport} disabled={!importText.trim()}>{t('deck.compare')}</button>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={handleCompareImport} disabled={!importText.trim() || comparingImport}>{t('deck.compare')}</button>
           ) : (
-            <button className="btn btn-primary" style={{ flex: 1 }} onClick={handleImportDeck}>{t('deck.importMatched')}</button>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={handleImportDeck} disabled={importing || importableCount === 0}>
+              {importing
+                ? t('deck.importing')
+                : includeUnowned
+                  ? t('deck.importAllCount', { count: importableCount })
+                  : t('deck.importOwnedCount', { count: importableCount })}
+            </button>
           )}
         </div>
     </Modal>

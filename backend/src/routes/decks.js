@@ -130,13 +130,23 @@ async function resolveDecklistDetailed(text, game) {
   )];
   if (requestedSets.length) {
     await loadCachedSetRows(requestedSets);
-    if (setListing.supports(game)) {
-      const missingSets = [...new Set(
-        lines
-          .filter(p => p.set_code && p.collector_number && !findPrinting(p.set_code, p.collector_number))
-          .map(p => canonicalSet(p.set_code))
-      )];
-      if (missingSets.length) {
+    const missingLines = lines.filter(p => p.set_code && p.collector_number && !findPrinting(p.set_code, p.collector_number));
+    if (missingLines.length) {
+      if (game === 'mtg') {
+        // Batch-fetch exact (set, collector_number) printings from Scryfall (75/req),
+        // which handles Commander decks spanning 30+ sets cleanly without fetching every full set.
+        const fetched = await scryfallApi.bulkFetchByIdentifier(missingLines.map(p => ({
+          name: p.name,
+          set_id: p.set_code,
+          number: p.collector_number,
+        }))).catch(() => null);
+        if (fetched && Array.isArray(fetched.cards) && fetched.cards.length) {
+          await scryfallApi.cacheCards(fetched.cards).catch(() => null);
+          const refreshedSets = [...new Set(missingLines.flatMap(p => candidateSetsFor(p.set_code)))];
+          await loadCachedSetRows(refreshedSets);
+        }
+      } else if (setListing.supports(game)) {
+        const missingSets = [...new Set(missingLines.map(p => canonicalSet(p.set_code)))];
         for (const sid of missingSets.slice(0, 12)) {
           await setListing.getListing(game, sid, 'en').catch(() => null);
         }
@@ -663,6 +673,81 @@ router.post('/:id/resolve-import', async (req, res) => {
   } catch (error) {
     console.error('Deck import resolve failed:', error);
     res.status(500).json({ error: 'Failed to resolve decklist' });
+  }
+});
+
+// Bulk-import resolved cards into an existing deck in one transaction.
+// When include_unowned is true (the default for decklist imports), cards not yet
+// owned in the user's collection are still added so the user can build/plan a
+// full decklist and see missing counts, while format copy limits and game checks
+// are still enforced.
+router.post('/:id/import', async (req, res) => {
+  const { items, include_unowned = true } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'items array is required' });
+  }
+  try {
+    const deck = await db.get(
+      `SELECT id, game, format, checked_out FROM decks WHERE id = ? AND user_id = ?`,
+      [req.params.id, req.user.id]
+    );
+    if (!deck) return res.status(404).json({ error: 'Deck not found or unauthorized' });
+
+    const deckGame = deck.game || 'pokemon';
+    const allowUnowned = Boolean(include_unowned);
+    const aggregated = new Map();
+    for (const raw of items) {
+      const cardId = raw && typeof raw.card_id === 'string' ? raw.card_id.trim() : '';
+      const qty = deckQuantity(raw ? raw.quantity : null);
+      if (!cardId || qty === null) continue;
+      aggregated.set(cardId, Math.min(MAX_DECK_QUANTITY, (aggregated.get(cardId) || 0) + qty));
+    }
+    if (aggregated.size === 0) {
+      return res.status(400).json({ error: 'No valid items to import' });
+    }
+
+    let imported = 0;
+    const skipped = [];
+    await db.withTransaction(async () => {
+      for (const [cardId, qty] of aggregated.entries()) {
+        const card = await db.get(`SELECT id, game FROM card_cache WHERE id = ?`, [cardId]);
+        if (!card) {
+          skipped.push({ card_id: cardId, error: 'Card not found' });
+          continue;
+        }
+        if ((card.game || 'pokemon') !== deckGame) {
+          skipped.push({ card_id: cardId, error: 'Card belongs to another game' });
+          continue;
+        }
+        const check = await validateDeckAddition({
+          deckId: deck.id,
+          userId: req.user.id,
+          cardId,
+          newQty: qty,
+          allowUnowned,
+        });
+        if (!check.ok) {
+          skipped.push({ card_id: cardId, error: check.error });
+          continue;
+        }
+        await db.run(
+          `INSERT INTO deck_cards (deck_id, card_id, quantity)
+           VALUES (?, ?, ?)
+           ON CONFLICT(deck_id, card_id) DO UPDATE SET quantity = ?`,
+          [deck.id, cardId, qty, qty]
+        );
+        imported++;
+      }
+    });
+
+    if (deck.checked_out && imported > 0) {
+      await syncDeckAllocation(deck.id, req.user.id);
+    }
+
+    res.json({ imported, skipped });
+  } catch (error) {
+    console.error('Deck bulk import failed:', error);
+    res.status(500).json({ error: 'Failed to import cards into deck' });
   }
 });
 
