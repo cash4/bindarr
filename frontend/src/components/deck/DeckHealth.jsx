@@ -36,7 +36,7 @@ export default function DeckHealth({ activeDeck, deckGame, deckRules, totalDeckC
             written in front of them as well. */}
         <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
           <span>{t('deck.uniqueCards')}</span>
-          <strong style={{ color: 'var(--text-strong)' }}>{deckGame === 'mtg' ? t('deck.titlesCount', { count: uniqueCount }) : t('deck.speciesCount', { count: uniqueCount })}</strong>
+          <strong style={{ color: 'var(--text-strong)' }}>{deckGame === 'pokemon' ? t('deck.speciesCount', { count: uniqueCount }) : t('deck.titlesCount', { count: uniqueCount })}</strong>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
           <span>{t(deckGame === 'mtg' ? 'deck.basicLands' : 'deck.basicEnergy')}</span>

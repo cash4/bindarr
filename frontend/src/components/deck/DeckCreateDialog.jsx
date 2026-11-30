@@ -18,6 +18,20 @@ const GAME_PICKER_LOOK = {
 };
 const PLAIN_PICKER_LOOK = { Icon: Gamepad2, color: 'var(--text-strong)', tint: 'rgba(255, 255, 255, 0.08)' };
 
+function gameNamePlaceholderKey(game) {
+  if (game === 'mtg') return 'deck.namePlaceholderMtg';
+  if (game === 'lorcana') return 'deck.namePlaceholderLorcana';
+  if (game === 'pokemon') return 'deck.namePlaceholderPokemon';
+  return 'deck.namePlaceholder';
+}
+
+function gameDecklistPlaceholderKey(game) {
+  if (game === 'mtg') return 'deck.importPlaceholderMtg';
+  if (game === 'lorcana') return 'deck.importPlaceholderLorcana';
+  if (game === 'pokemon') return 'deck.importPlaceholderPokemon';
+  return 'deck.importPlaceholder';
+}
+
 // The create-deck dialog, with its optional quick decklist import. The form state
 // is DeckBuilder's (useNewDeckForm), passed in as `form`.
 export default function DeckCreateDialog({ form, showToast, fetchDecks }) {
@@ -199,7 +213,7 @@ export default function DeckCreateDialog({ form, showToast, fetchDecks }) {
             <input 
               type="text" 
               className="input-control" 
-              placeholder={t('deck.namePlaceholder')} 
+              placeholder={t(gameNamePlaceholderKey(newDeckGame))} 
               value={newDeckName} 
               onChange={(e) => setNewDeckName(e.target.value)}
               required 
@@ -329,7 +343,7 @@ export default function DeckCreateDialog({ form, showToast, fetchDecks }) {
                 <textarea
                   className="input-control"
                   style={{ minHeight: '90px', fontFamily: 'monospace', fontSize: '0.8rem', whiteSpace: 'pre' }}
-                  placeholder={t('deck.pasteDecklistPlaceholder')}
+                  placeholder={t(gameDecklistPlaceholderKey(newDeckGame))}
                   value={newDeckImportText}
                   onChange={(e) => setNewDeckImportText(e.target.value)}
                 />
