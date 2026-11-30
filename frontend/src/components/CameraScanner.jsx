@@ -987,7 +987,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
 
       {/* Auto Add Countdown Overlay. Tap the card (before the countdown ends) to
           pause auto-add and adjust condition/printing before it's saved. */}
-      {autoAddTargetCard && (autoAddCountdown !== null || autoAddEditing) && (
+      {autoAddTargetCard && (
         <AutoAddModal
           cancelAutoAdd={stable.cancelAutoAdd} autoAddTargetCard={autoAddTargetCard} addLanguage={addLanguage} scanPrinting={scanPrinting} autoAddEditing={autoAddEditing}
           setAutoAddCond={flow.setAutoAddCond} setAutoAddPrint={flow.setAutoAddPrint} setAutoAddEditing={flow.setAutoAddEditing} autoAddCountdown={autoAddCountdown}
