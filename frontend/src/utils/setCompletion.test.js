@@ -44,3 +44,19 @@ test('missing value parts never add currencies together', () => {
   assert.deepEqual(valueParts({ EUR: 4.1, USD: 12.3, GBP: 0 }), [['USD', 12.3], ['EUR', 4.1]]);
   assert.deepEqual(valueParts(null), []);
 });
+
+test('in-set search, rarity, wishlist, and sort filters work together', () => {
+  const rich = [
+    { id: '1', name: 'Aaron Judge', number: '1', rarity: 'Base', price: 2.5, owned: 1, wishlisted: false, variants: [] },
+    { id: '2', name: 'Shohei Ohtani', number: '140', rarity: 'Rare', price: 15.0, owned: 0, wishlisted: true, variants: [] },
+    { id: '3', name: 'Bobby Witt Jr.', number: '200', rarity: 'Rare', price: null, owned: 0, wishlisted: false, variants: [] },
+  ];
+  const ids = (list) => list.map(c => c.id);
+  assert.deepEqual(ids(filterCards(rich, { query: 'judge' })), ['1']);
+  assert.deepEqual(ids(filterCards(rich, { query: '#140' })), ['2']);
+  assert.deepEqual(ids(filterCards(rich, { rarity: 'Rare' })), ['2', '3']);
+  assert.deepEqual(ids(filterCards(rich, { wishlistedOnly: true })), ['2']);
+  assert.deepEqual(ids(filterCards(rich, { sort: 'price-desc' })), ['2', '1', '3']);
+  assert.deepEqual(ids(filterCards(rich, { sort: 'price-asc' })), ['1', '2', '3']);
+  assert.deepEqual(ids(filterCards(rich, { sort: 'name' })), ['1', '3', '2']);
+});

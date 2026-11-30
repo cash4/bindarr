@@ -22,10 +22,53 @@ export const isComplete = (card, variants = false) => entriesOf(card, variants).
 // one owned finish shows under "owned" (with its finish badges showing which
 // printings are owned vs missing), and still shows under "missing" until every
 // finish is owned so nothing left to buy disappears.
-export function filterCards(cards, { show = 'all', variants = false } = {}) {
-  if (show === 'owned') return (cards || []).filter(c => entriesOf(c, variants).some(e => e.owned));
-  if (show === 'missing') return (cards || []).filter(c => !isComplete(c, variants));
-  return cards || [];
+// Optional in-set filters: `query` (matches name, printed_name, #number,
+// rarity, type_line), `rarity` (exact match), `wishlistedOnly` (boolean),
+// `sort` ('number' | 'price-desc' | 'price-asc' | 'name').
+export function filterCards(
+  cards,
+  { show = 'all', variants = false, query = '', rarity = '', wishlistedOnly = false, sort = 'number' } = {},
+) {
+  let out = cards || [];
+  if (show === 'owned') out = out.filter(c => entriesOf(c, variants).some(e => e.owned));
+  else if (show === 'missing') out = out.filter(c => !isComplete(c, variants));
+
+  if (rarity) {
+    out = out.filter(c => (c.rarity || '') === rarity);
+  }
+  if (wishlistedOnly) {
+    out = out.filter(c => !!c.wishlisted);
+  }
+  const rawQ = String(query || '').trim().toLowerCase();
+  if (rawQ) {
+    const numQ = rawQ.startsWith('#') ? rawQ.slice(1) : rawQ;
+    out = out.filter(c => {
+      const name = String(c.name || '').toLowerCase();
+      const printed = String(c.printed_name || '').toLowerCase();
+      const num = String(c.number || '').toLowerCase();
+      const rar = String(c.rarity || '').toLowerCase();
+      const type = String(c.type_line || '').toLowerCase();
+      return name.includes(rawQ)
+        || printed.includes(rawQ)
+        || (numQ && num.includes(numQ))
+        || rar.includes(rawQ)
+        || type.includes(rawQ);
+    });
+  }
+
+  if (sort === 'price-desc') {
+    out = [...out].sort((a, b) => (Number(b.price) || -1) - (Number(a.price) || -1));
+  } else if (sort === 'price-asc') {
+    out = [...out].sort((a, b) => {
+      const pa = Number(a.price) > 0 ? Number(a.price) : Infinity;
+      const pb = Number(b.price) > 0 ? Number(b.price) : Infinity;
+      return pa - pb;
+    });
+  } else if (sort === 'name') {
+    out = [...out].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  }
+
+  return out;
 }
 
 // The missing entries as Mass Entry items: one per card, quantity = the finishes

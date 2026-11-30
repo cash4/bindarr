@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useCallback, useRef } from 'react';
-import { Search, RefreshCw, ShoppingCart, Plus, Trash2 } from 'lucide-react';
+import { Search, RefreshCw, ShoppingCart, Plus, Trash2, X, Heart } from 'lucide-react';
 import CardImage from './CardImage';
 import CardImageZoom from './CardImageZoom';
 import CardZoomControl from './CardZoomControl';
@@ -56,6 +56,10 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const [error, setError] = useState(null);
   const [show, setShow] = useState('all');
   const [variants, setVariants] = useState(false);
+  const [cardQuery, setCardQuery] = useState('');
+  const [rarityFilter, setRarityFilter] = useState('');
+  const [wishlistedOnly, setWishlistedOnly] = useState(false);
+  const [sortBy, setSortBy] = useState('number');
   const [zoom, setZoom] = useState(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
@@ -67,12 +71,16 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const seq = useRef(0);
   const setsKeyRef = useRef(`${game}/${lang}`);
 
-  // A selection belongs to the set it was made in.
+  // A selection and in-set filters belong to the set they were made in.
   const setKey = target ? `${target.game}/${target.set}/${target.lang}` : '';
   const [selectionKey, setSelectionKey] = useState(setKey);
   if (setKey !== selectionKey) {
     setSelectionKey(setKey);
     setSelected(new Set());
+    setCardQuery('');
+    setRarityFilter('');
+    setWishlistedOnly(false);
+    setSortBy('number');
   }
   const exitSelect = () => { setSelectMode(false); setSelected(new Set()); };
   const toggleSelected = (id) => setSelected(prev => {
@@ -218,7 +226,21 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
 
   const variantView = variants && !!(data && data.summary && data.summary.variants);
   const summary = data ? (variantView ? data.summary.variants : data.summary.cards) : null;
-  const shown = data ? filterCards(data.cards, { show, variants: variantView }) : [];
+  const rarities = data
+    ? [...new Set(data.cards.map(c => c.rarity).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+    : [];
+  const hasWishlisted = !!(data && data.cards.some(c => c.wishlisted));
+  const hasCardFilters = Boolean(cardQuery.trim() || rarityFilter || wishlistedOnly || sortBy !== 'number');
+  const shown = data
+    ? filterCards(data.cards, {
+        show,
+        variants: variantView,
+        query: cardQuery,
+        rarity: rarityFilter,
+        wishlistedOnly,
+        sort: sortBy,
+      })
+    : [];
   const parts = summary ? valueParts(summary.missing_value) : [];
   // One figure in the display currency when every part converts, labelled as
   // converted; otherwise the per-currency parts side by side, never summed.
@@ -575,6 +597,81 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   {t('sets.buyMissing')}
                 </button>
               </div>
+            </div>
+
+            {/* In-set search, rarity, wishlist, and sort bar */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', paddingTop: '0.25rem', borderTop: '1px solid var(--border-glass)' }}>
+              <div style={{ position: 'relative', flex: '1 1 200px', minWidth: '170px' }}>
+                <Search size={14} style={{ position: 'absolute', left: '0.7rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                <input
+                  type="text"
+                  className="input-control"
+                  value={cardQuery}
+                  onChange={(e) => setCardQuery(e.target.value)}
+                  placeholder={t('sets.filterPlaceholder')}
+                  aria-label={t('sets.filterPlaceholder')}
+                  style={{ width: '100%', paddingLeft: '2rem', paddingRight: cardQuery ? '2rem' : '0.65rem', fontSize: '0.8rem', height: '34px' }}
+                />
+                {cardQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setCardQuery('')}
+                    aria-label={t('sets.clearFilters')}
+                    style={{ position: 'absolute', right: '0.45rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'inline-flex', padding: '0.2rem' }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              {rarities.length > 1 && (
+                <select
+                  className="select-control"
+                  value={rarityFilter}
+                  onChange={(e) => setRarityFilter(e.target.value)}
+                  aria-label={t('sets.allRarities')}
+                  style={{ fontSize: '0.78rem', height: '34px', padding: '0 0.6rem', width: 'auto', maxWidth: '190px' }}
+                >
+                  <option value="">{t('sets.allRarities')}</option>
+                  {rarities.map(r => <option key={r} value={r}>{r}</option>)}
+                </select>
+              )}
+              <select
+                className="select-control"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                aria-label={t('sets.sortNumber')}
+                style={{ fontSize: '0.78rem', height: '34px', padding: '0 0.6rem', width: 'auto' }}
+              >
+                <option value="number">{t('sets.sortNumber')}</option>
+                <option value="price-desc">{t('sets.sortPriceDesc')}</option>
+                <option value="price-asc">{t('sets.sortPriceAsc')}</option>
+                <option value="name">{t('sets.sortName')}</option>
+              </select>
+              {hasWishlisted && (
+                <button
+                  type="button"
+                  className={`btn ${wishlistedOnly ? 'btn-primary' : 'btn-secondary'}`}
+                  aria-pressed={wishlistedOnly}
+                  onClick={() => setWishlistedOnly(v => !v)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem', height: '34px', padding: '0 0.7rem' }}
+                >
+                  <Heart size={13} fill={wishlistedOnly ? 'currentColor' : 'none'} />
+                  {t('sets.wishlistedOnly')}
+                </button>
+              )}
+              {hasCardFilters && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', marginLeft: 'auto', fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  <span>{t('sets.showingCount', { shown: shown.length, total: data.cards.length })}</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => { setCardQuery(''); setRarityFilter(''); setWishlistedOnly(false); setSortBy('number'); }}
+                    style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
+                  >
+                    {t('sets.clearFilters')}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
