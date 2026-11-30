@@ -711,42 +711,14 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
 
   return (
     <div>
-      {/* Header: sub-tabs + selection hint + view toggle */}
+      {/* Header: sub-tabs */}
       <div style={headerStyle}>
         {subTabs}
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <button
-            className="btn btn-secondary"
-            onClick={() => setShowTrash(true)}
-            style={{ fontSize: '0.8rem', padding: '0.4rem 0.9rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-          >
-            <Trash2 size={14} />
-            {t('trash.open')}
-          </button>
-          {/* Multi-select toggle (long-press cards is the primary path) */}
-          <button
-            className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-            style={{ fontSize: '0.8rem', padding: '0.4rem 0.9rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-            title={t('collection.selectHint')}
-          >
-            <MousePointerClick size={14} />
-            {t(selectMode ? 'bulk.done' : 'collection.select')}
-          </button>
-
-          {viewMode === 'gallery' && <CardZoomControl />}
-
-          <ViewToggle value={viewMode} onChange={setViewMode} options={[
-            { value: 'gallery', label: t('collection.galleryView'), icon: LayoutGrid },
-            { value: 'list', label: t('collection.listView'), icon: List },
-          ]} />
-        </div>
       </div>
 
-      {/* Game Tabs: All (Total Collection) + one tab per enabled game + Split by finish */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.85rem' }}>
-        {showGamePicker() && (
+      {/* Game Tabs: All (Total Collection) + one tab per enabled game */}
+      {showGamePicker() && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.85rem' }}>
           <div style={{ overflowX: 'auto' }}>
             <div className="sub-nav-tabs" style={{ margin: 0 }}>
               <button
@@ -770,19 +742,8 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
               ))}
             </div>
           </div>
-        )}
-        {stackCards && (
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: 'var(--text-primary)', cursor: 'pointer', margin: 0 }}>
-            <input
-              type="checkbox"
-              checked={stackByPrinting}
-              onChange={(e) => setStackByPrinting(e.target.checked)}
-              style={{ width: '15px', height: '15px', cursor: 'pointer', accentColor: 'var(--type-grass)' }}
-            />
-            <span>{t('sets.splitByFinish')}</span>
-          </label>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Filter Panel */}
       <div className="glass-panel" style={{ marginBottom: '1.5rem', padding: '1rem 1.25rem' }}>
@@ -1042,24 +1003,67 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
         )}
       </div>
 
-      {/* Result summary bar */}
-      {!loading && !selectMode && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem', fontSize: '0.78rem', color: 'var(--text-secondary)', flexWrap: 'wrap', gap: '0.5rem' }}>
-          <span><strong style={{ color: 'var(--text-strong)' }}>{displayCards.length}</strong> {t('collection.cardUnit', { count: displayCards.length })}{refreshing ? ` · ${t('collection.loadingMore')}` : ''}</span>
-          <span>{t('collection.totalValue')} <strong
-            style={{ color: 'var(--accent-yellow)' }}
-            title={totalValue.converted
-              ? `${t('fx.convertedTotal', { currency: totalValue.currency, date: totalValue.date })} · ${t('fx.subtotals', { list: totalValue.subtotals.map(x => priceText(x.amount, x.currency)).join(' · ') })}`
-              : undefined}
-          >
-            {totalValue.total != null
-              ? priceText(totalValue.total, totalValue.currency)
-              : totalValue.subtotals.map(x => priceText(x.amount, x.currency)).join(' + ')}
-          </strong></span>
-          {/* Every copy behind the rows on screen, after search and filters. */}
-          <ExportShownButton entryIds={() => filteredCollection.map(i => i.entry_id)} showToast={showToast} disabled={refreshing} />
+      {/* Grid / list toolbar: summary on the left, view & selection controls on the right */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem', fontSize: '0.78rem', color: 'var(--text-secondary)', flexWrap: 'wrap', gap: '0.6rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          {!loading && !selectMode && (
+            <>
+              <span><strong style={{ color: 'var(--text-strong)' }}>{displayCards.length}</strong> {t('collection.cardUnit', { count: displayCards.length })}{refreshing ? ` · ${t('collection.loadingMore')}` : ''}</span>
+              <span>{t('collection.totalValue')} <strong
+                style={{ color: 'var(--accent-yellow)' }}
+                title={totalValue.converted
+                  ? `${t('fx.convertedTotal', { currency: totalValue.currency, date: totalValue.date })} · ${t('fx.subtotals', { list: totalValue.subtotals.map(x => priceText(x.amount, x.currency)).join(' · ') })}`
+                  : undefined}
+              >
+                {totalValue.total != null
+                  ? priceText(totalValue.total, totalValue.currency)
+                  : totalValue.subtotals.map(x => priceText(x.amount, x.currency)).join(' + ')}
+              </strong></span>
+              {/* Every copy behind the rows on screen, after search and filters. */}
+              <ExportShownButton entryIds={() => filteredCollection.map(i => i.entry_id)} showToast={showToast} disabled={refreshing} />
+            </>
+          )}
         </div>
-      )}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginLeft: 'auto' }}>
+          {stackCards && !selectMode && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: 'var(--text-primary)', cursor: 'pointer', margin: 0, marginRight: '0.25rem' }}>
+              <input
+                type="checkbox"
+                checked={stackByPrinting}
+                onChange={(e) => setStackByPrinting(e.target.checked)}
+                style={{ width: '15px', height: '15px', cursor: 'pointer', accentColor: 'var(--type-grass)' }}
+              />
+              <span>{t('sets.splitByFinish')}</span>
+            </label>
+          )}
+          <button
+            className="btn btn-secondary"
+            onClick={() => setShowTrash(true)}
+            style={{ fontSize: '0.8rem', padding: '0.4rem 0.9rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+          >
+            <Trash2 size={14} />
+            {t('trash.open')}
+          </button>
+          {/* Multi-select toggle (long-press cards is the primary path) */}
+          <button
+            className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+            style={{ fontSize: '0.8rem', padding: '0.4rem 0.9rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+            title={t('collection.selectHint')}
+          >
+            <MousePointerClick size={14} />
+            {t(selectMode ? 'bulk.done' : 'collection.select')}
+          </button>
+
+          {viewMode === 'gallery' && <CardZoomControl />}
+
+          <ViewToggle value={viewMode} onChange={setViewMode} options={[
+            { value: 'gallery', label: t('collection.galleryView'), icon: LayoutGrid },
+            { value: 'list', label: t('collection.listView'), icon: List },
+          ]} />
+        </div>
+      </div>
 
       {/* Bulk action bar */}
       {selectMode && (

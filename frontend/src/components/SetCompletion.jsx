@@ -741,68 +741,8 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
 
             {data.stale && <div style={{ fontSize: '0.75rem', color: 'var(--accent-yellow)' }}>{t('sets.stale')}</div>}
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
-              <div className="sub-nav-tabs" style={{ margin: 0 }}>
-                {[['all', 'sets.showAll'], ['owned', 'sets.showOwned'], ['missing', 'sets.showMissing']].map(([key, label]) => (
-                  <button key={key} type="button" className={`sub-nav-tab ${show === key ? 'active' : ''}`}
-                    style={{ padding: '0.35rem 0.85rem', fontSize: '0.75rem' }} onClick={() => setShow(key)}>
-                    {t(label)}
-                  </button>
-                ))}
-              </div>
-              <label
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--text-primary)', cursor: 'pointer' }}
-                title={t('sets.variantsHint')}
-              >
-                <input
-                  type="checkbox"
-                  checked={variantView}
-                  onChange={(e) => setVariants(e.target.checked)}
-                  style={{ accentColor: 'var(--type-grass)' }}
-                />
-                {t('sets.splitByFinish')}
-              </label>
-              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                <div className="sub-nav-tabs" style={{ margin: 0 }}>
-                  <button
-                    type="button"
-                    className={`sub-nav-tab ${viewMode === 'grid' ? 'active' : ''}`}
-                    onClick={() => setViewMode('grid')}
-                    title={t('sets.viewGrid')}
-                    aria-label={t('sets.viewGrid')}
-                    style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
-                  >
-                    <LayoutGrid size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className={`sub-nav-tab ${viewMode === 'list' ? 'active' : ''}`}
-                    onClick={() => setViewMode('list')}
-                    title={t('sets.viewList')}
-                    aria-label={t('sets.viewList')}
-                    style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
-                  >
-                    <List size={14} />
-                  </button>
-                </div>
-                {viewMode === 'grid' && <CardZoomControl />}
-                <button type="button" className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
-                  style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
-                  {t(selectMode ? 'bulk.done' : 'collection.select')}
-                </button>
-                {data.game !== 'sports' && (
-                  <button type="button" className="btn btn-primary" onClick={buyMissing} disabled={summary.missing === 0}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
-                    <ShoppingCart size={14} />
-                    {t('sets.buyMissing')}
-                  </button>
-                )}
-              </div>
-            </div>
-
             {/* In-set search, rarity, wishlist, and sort bar */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', paddingTop: '0.25rem', borderTop: '1px solid var(--border-glass)' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
               <div style={{ position: 'relative', flex: '1 1 200px', minWidth: '170px' }}>
                 <Search size={14} style={{ position: 'absolute', left: '0.7rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
                 <input
@@ -885,6 +825,67 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   </button>
                 </div>
               )}
+            </div>
+
+            {/* Grid / list controls: directly above the cards */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', paddingTop: '0.5rem', borderTop: '1px solid var(--border-glass)' }}>
+              <div className="sub-nav-tabs" style={{ margin: 0 }}>
+                {[['all', 'sets.showAll'], ['owned', 'sets.showOwned'], ['missing', 'sets.showMissing']].map(([key, label]) => (
+                  <button key={key} type="button" className={`sub-nav-tab ${show === key ? 'active' : ''}`}
+                    style={{ padding: '0.35rem 0.85rem', fontSize: '0.75rem' }} onClick={() => setShow(key)}>
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
+              <label
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--text-primary)', cursor: 'pointer' }}
+                title={t('sets.variantsHint')}
+              >
+                <input
+                  type="checkbox"
+                  checked={variantView}
+                  onChange={(e) => setVariants(e.target.checked)}
+                  style={{ accentColor: 'var(--type-grass)' }}
+                />
+                {t('sets.splitByFinish')}
+              </label>
+              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <div className="sub-nav-tabs" style={{ margin: 0 }}>
+                  <button
+                    type="button"
+                    className={`sub-nav-tab ${viewMode === 'grid' ? 'active' : ''}`}
+                    onClick={() => setViewMode('grid')}
+                    title={t('sets.viewGrid')}
+                    aria-label={t('sets.viewGrid')}
+                    style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    <LayoutGrid size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`sub-nav-tab ${viewMode === 'list' ? 'active' : ''}`}
+                    onClick={() => setViewMode('list')}
+                    title={t('sets.viewList')}
+                    aria-label={t('sets.viewList')}
+                    style={{ padding: '0.35rem 0.55rem', display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    <List size={14} />
+                  </button>
+                </div>
+                {viewMode === 'grid' && <CardZoomControl />}
+                <button type="button" className={`btn ${selectMode ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
+                  style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
+                  {t(selectMode ? 'bulk.done' : 'collection.select')}
+                </button>
+                {data.game !== 'sports' && (
+                  <button type="button" className="btn btn-primary" onClick={buyMissing} disabled={summary.missing === 0}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}>
+                    <ShoppingCart size={14} />
+                    {t('sets.buyMissing')}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
