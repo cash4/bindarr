@@ -47,9 +47,18 @@ export function isBasicLand(card) {
   return BASIC_LAND_NAMES.has(String(card.name || ''));
 }
 
-// Pokémon: Energy that is not Special.
+const BASIC_ENERGY_NAME_RE = /^(?:basic\s+)?(?:grass|fire|water|lightning|psychic|fighting|darkness|metal|fairy|dragon|colorless)\s+energy(?:\s*[-–—]\s*\S+)?$/i;
+
+// Pokémon: Energy that is not Special. Also recognizes Basic Energy by name
+// when a row came from a TCGdex set brief or TCGplayer fallback without
+// `supertype: 'Energy'` (e.g. "Basic Fighting Energy - 006").
 export function isBasicEnergy(card) {
-  return !!card && card.supertype === 'Energy' && !typeWords(card).includes('Special');
+  if (!card) return false;
+  const words = typeWords(card);
+  if (words.includes('Special')) return false;
+  if (card.supertype === 'Energy') return true;
+  const name = foldName(card.name);
+  return /^basic\s+.*\benergy\b/i.test(name) || BASIC_ENERGY_NAME_RE.test(name);
 }
 
 // Magic: a token or an emblem ("Token Creature — Goblin", "Emblem — Elspeth"), read
