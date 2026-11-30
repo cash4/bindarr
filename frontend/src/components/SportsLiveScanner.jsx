@@ -144,17 +144,19 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const {
     detectQuadStore, autoStateStore, detectorDown,
     autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
-    sawSlide, slideSettled, lastCaptureAt, autoScanRef, minFillRef, minSteadyRef, refreshAutoState,
+    sawSlide, slideSettled, lastCaptureAt, autoScanRef, minFillRef, minSteadyRef, steadyDriftRef, refreshAutoState,
   } = useScanPipeline({
     cameraActive, autoScan, videoRef, buildFramedCanvas,
     handleCaptureRef, loadingRef, captureBlockedRef, resolvedDupIdRef, t,
   });
   autoScanRef.current = autoScan;
-  // Sports cards in a fixed scanning stand often sit farther from the lens —
-  // relax fill to 0.35, but require 4 steady frames so glossy chrome shimmer
-  // doesn't trigger false captures.
-  minFillRef.current = 0.35;
-  minSteadyRef.current = 4;
+  // Chrome/refractor sports cards (e.g. Topps Finest / Chrome) shimmer slightly
+  // along metallic borders between frames, so relax corner drift (0.035 vs 0.012),
+  // steady frame count (2 vs 4), and fill (0.28) — duplicate captures are still
+  // blocked by the 1.8s cooldown + appearance signature guard below.
+  minFillRef.current = 0.28;
+  minSteadyRef.current = 2;
+  steadyDriftRef.current = 0.035;
 
   const rearmFromPill = useStableCallback(() => {
     autoArmed.current = true;

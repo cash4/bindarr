@@ -733,12 +733,18 @@ router.post('/cards', async (req, res) => {
 
     let imageUrl = existing?.image_url || '';
     let imageUrlBack = existing?.image_url_back || null;
-    if (body.frontImage) {
+    // Prefer clean CardSight catalog art whenever a CardSight card ID (or existing
+    // CardSight catalog art) is available, so odd camera crops/glare never replace
+    // the card's display art. Fall back to the user's captured front photo when no
+    // CardSight image exists (e.g. Gemini-only or custom cards).
+    const preferCardSightArt = body.prefer_user_photo !== true;
+    if (preferCardSightArt && cardsightId) {
+      imageUrl = `/api/card-art/cardsight/${encodeURIComponent(cardsightId)}.jpg`;
+    } else if (preferCardSightArt && imageUrl && imageUrl.startsWith('/api/card-art/cardsight/')) {
+      // Keep existing CardSight catalog image.
+    } else if (body.frontImage) {
       const front = parseDataUrl(body.frontImage);
       if (!front) return res.status(400).json({ error: 'Invalid front image.' });
-      // Default to the user's own auto-cropped photo (crisper & shows actual
-      // card condition/centering); CardSight stock image is used when no photo
-      // was taken.
       await cardArt.save(cardId, front.buffer, { sharpen: true });
       imageUrl = `/api/card-art/${encodeURIComponent(cardId)}.png`;
     } else if (cardsightId && !imageUrl) {

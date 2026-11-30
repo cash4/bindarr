@@ -76,6 +76,7 @@ export function useScanPipeline({
   const autoScanRef = useRef(false);    // autoScan for the detection callback
   const minFillRef = useRef(MIN_FILL);  // gates, read from the detection callback
   const minSteadyRef = useRef(STEADY_FRAMES_NEEDED); // which outlives any render
+  const steadyDriftRef = useRef(STEADY_DRIFT); // per-scanner corner drift tolerance
   const lastDrift = useRef(null);       // raw numbers behind the readout
   const lastCorners = useRef(null);
   const lastEngine = useRef(null);
@@ -273,7 +274,7 @@ export function useScanPipeline({
       lastEngine.current = found.engine || 'none';
       lastRawQuad.current = found.quad;
       smoothed.current = smoothQuad(smoothed.current, found.quad);
-      steadyFrames.current = drift < STEADY_DRIFT ? steadyFrames.current + 1 : 0;
+      steadyFrames.current = drift < steadyDriftRef.current ? steadyFrames.current + 1 : 0;
       bestFrame.current = {
         at: Date.now(),
         sharp: found.sharp || 0,
@@ -296,7 +297,7 @@ export function useScanPipeline({
           slideSettled.current = 0;
         } else {
           slideSettled.current = nextSlideSettled(slideSettled.current, {
-            sawSlide: sawSlide.current, sig: found.sig, prevSig, drift, steadyDrift: STEADY_DRIFT,
+            sawSlide: sawSlide.current, sig: found.sig, prevSig, drift, steadyDrift: steadyDriftRef.current,
           });
         }
       }
@@ -358,7 +359,7 @@ export function useScanPipeline({
     detectQuadStore, autoStateStore, detectStatsStore, detectorDown,
     autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
     sawSlide, slideSettled, rearmedBySlide,
-    lastCaptureAt, bestFrame, autoScanRef, minFillRef, minSteadyRef, showSettingsRef,
+    lastCaptureAt, bestFrame, autoScanRef, minFillRef, minSteadyRef, steadyDriftRef, showSettingsRef,
     frameWorthCapturing, refreshAutoState,
   };
 }
