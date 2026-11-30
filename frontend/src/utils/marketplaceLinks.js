@@ -133,6 +133,7 @@ export function priceSource(card) {
 // Why there is no link to the card, when there isn't one. The causes need different
 // words, because they call for different actions from the reader.
 export function noLinkReason(card) {
+  if (card?.game === 'sports') return null;
   if (tcgplayerUrl(card) || cardmarketUrl(card)) return null;
   if (isForeignPokemon(card)) {
     return 'No marketplace product found for this printing — TCGplayer does not list it and TCGdex has no Cardmarket entry, which is also why there is no price.';
