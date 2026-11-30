@@ -534,6 +534,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
 
   const sortKeysForGame = (g) => {
     const all = ['added-newest', 'added-oldest', 'name-asc', 'name-desc', 'price-desc', 'price-asc', 'qty-desc', 'set-asc', 'number-asc', 'type-asc', 'color-asc', 'rarity-desc', 'rarity-asc', 'language-asc', 'favorite-first'];
+    if (g === '') return all.filter(k => k !== 'type-asc' && k !== 'color-asc' && k !== 'rarity-desc' && k !== 'rarity-asc');
     if (g === 'sports') return all.filter(k => k !== 'type-asc' && k !== 'color-asc' && k !== 'language-asc');
     if (g === 'pokemon') return all.filter(k => k !== 'color-asc');
     if (g === 'mtg') return all.filter(k => k !== 'type-asc');
@@ -882,7 +883,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 </Field>
               )}
 
-              {gameFilter !== 'mtg' && uniqueSupertypes.length > 0 && (
+              {gameFilter !== '' && gameFilter !== 'mtg' && uniqueSupertypes.length > 0 && (
                 <Field label={
                   gameFilter === 'sports' ? t('sports.sport')
                     : gameFilter === 'pokemon' ? t('collection.fCategory')
@@ -909,7 +910,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 </Field>
               )}
 
-              {uniqueTypes.length > 0 && (
+              {gameFilter !== '' && uniqueTypes.length > 0 && (
                 <Field label={
                   gameFilter === 'mtg' ? t('collection.fColor')
                     : gameFilter === 'pokemon' ? t('collection.fEnergyType')
@@ -939,7 +940,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 </Field>
               )}
 
-              {uniqueRarities.length > 0 && (
+              {gameFilter !== '' && uniqueRarities.length > 0 && (
                 <Field label={t('collection.fRarity')}>
                   <MultiSelectDropdown
                     label={t('collection.fRarity')}
@@ -987,7 +988,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 />
               </Field>
 
-              {uniqueCmcs.length > 0 && (
+              {gameFilter !== '' && uniqueCmcs.length > 0 && (
                 <Field label={gameFilter === 'lorcana' ? t('collection.fInkCost') : t('collection.fManaValue')}>
                   <MultiSelectDropdown
                     label={gameFilter === 'lorcana' ? t('collection.fInkCost') : t('collection.fManaValue')}
