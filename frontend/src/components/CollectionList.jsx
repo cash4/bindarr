@@ -16,6 +16,7 @@ import ScryfallSyntaxHelp from './ScryfallSyntaxHelp';
 import { useMultiSelect } from '../utils/useMultiSelect';
 import { undoToast } from '../utils/undo';
 import { duplicateRowFilter, stackCollectionRows } from '../utils/stackTiles';
+import { isRookieCard } from '../utils/setCompletion';
 import { defaultGameFilter, gameOptions, isGameEnabled, showGamePicker } from '../utils/games';
 import { useT } from '../utils/i18n';
 import { onActivateKey } from '../utils/a11y';
@@ -302,6 +303,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [duplicatesOnly, setDuplicatesOnly] = useState(false);
   const [notCheckedOutOnly, setNotCheckedOutOnly] = useState(false);
+  const [rookiesOnly, setRookiesOnly] = useState(false);
 
   // Stacking state (default to stacked)
   const [stackCards, setStackCards] = useState(true);
@@ -435,34 +437,52 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     }
   };
 
-  // Extract unique filter values from the loaded collection.
+  // Scope all filter dropdown options to the active game tab so MTG, Pokémon,
+  // Lorcana, Sports, etc. never pollute each other's sets, rarities, types, or finishes.
+  const gameScopedCollection = useMemo(
+    () => (gameFilter === ''
+      ? collection.filter(item => isGameEnabled(item.game || 'pokemon'))
+      : collection.filter(item => (item.game || 'pokemon') === gameFilter)),
+    [collection, gameFilter]
+  );
+
+  // Extract unique filter values from the active game's cards.
   const uniqueRarities = useMemo(
-    () => Array.from(new Set(collection.map(item => item.rarity).filter(Boolean))).sort(),
-    [collection]
+    () => Array.from(new Set(gameScopedCollection.map(item => item.rarity).filter(Boolean))).sort(),
+    [gameScopedCollection]
   );
   const uniqueSets = useMemo(
-    () => Array.from(new Set(collection.map(item => item.set_name).filter(Boolean))).sort(),
-    [collection]
+    () => Array.from(new Set(gameScopedCollection.map(item => item.set_name).filter(Boolean))).sort(),
+    [gameScopedCollection]
   );
   const uniqueTypes = useMemo(
-    () => Array.from(new Set(collection.flatMap(item => item.types || []).filter(Boolean))).sort(),
-    [collection]
+    () => Array.from(new Set(gameScopedCollection.flatMap(item => item.types || []).filter(Boolean))).sort(),
+    [gameScopedCollection]
   );
   const uniqueSupertypes = useMemo(
-    () => Array.from(new Set(collection.map(item => item.supertype).filter(Boolean))).sort(),
-    [collection]
+    () => Array.from(new Set(gameScopedCollection.map(item => item.supertype).filter(Boolean))).sort(),
+    [gameScopedCollection]
   );
   const uniqueLanguages = useMemo(
-    () => Array.from(new Set(collection.map(item => item.language).filter(Boolean))).sort(),
-    [collection]
+    () => Array.from(new Set(gameScopedCollection.map(item => item.language).filter(Boolean))).sort(),
+    [gameScopedCollection]
   );
   const uniqueCmcs = useMemo(
-    () => Array.from(new Set(collection.map(item => item.cmc).filter(v => v !== null && v !== undefined))).sort((a, b) => a - b),
-    [collection]
+    () => Array.from(new Set(gameScopedCollection.map(item => item.cmc).filter(v => v !== null && v !== undefined))).sort((a, b) => a - b),
+    [gameScopedCollection]
   );
+  const hasSportsRookies = useMemo(
+    () => gameFilter === 'sports' && gameScopedCollection.some(item => isRookieCard(item)),
+    [gameFilter, gameScopedCollection]
+  );
+  const gameLocations = useMemo(() => {
+    if (!gameFilter) return locations;
+    const usedIds = new Set(gameScopedCollection.map(item => item.location_id).filter(Boolean));
+    return locations.filter(loc => !loc.game || loc.game === 'any' || loc.game === gameFilter || usedIds.has(loc.id));
+  }, [locations, gameFilter, gameScopedCollection]);
   const sealedUnitOptions = useMemo(() => {
     const units = new Map();
-    collection.forEach(item => {
+    gameScopedCollection.forEach(item => {
       if (item.sealed_unit_id == null || units.has(item.sealed_unit_id)) return;
       const details = [item.sealed_product_store, item.sealed_product_date, item.sealed_unit_number ? t('sealed.unitLabel', { n: item.sealed_unit_number }) : null]
         .filter(Boolean);
@@ -472,13 +492,13 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
       });
     });
     return Array.from(units.values()).sort((a, b) => a.label.localeCompare(b.label));
-  }, [collection, t]);
+  }, [gameScopedCollection, t]);
 
   const { finishes: customAndDefaultFinishes } = useFinishes(gameFilter || '');
   const printingOptions = useMemo(() => {
     const out = [...customAndDefaultFinishes];
     const seen = new Set(out.map(p => p.value.toLowerCase()));
-    for (const item of collection) {
+    for (const item of gameScopedCollection) {
       const p = String(item.printing || '').trim();
       if (p && !seen.has(p.toLowerCase())) {
         seen.add(p.toLowerCase());
@@ -486,7 +506,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
       }
     }
     return out;
-  }, [customAndDefaultFinishes, collection]);
+  }, [customAndDefaultFinishes, gameScopedCollection]);
 
   const selectedGames = useMemo(() => {
     if (!selectMode || !selectedIds.size) return [];
@@ -512,11 +532,21 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     return counts;
   }, [collection]);
 
+  const sortKeysForGame = (g) => {
+    const all = ['added-newest', 'added-oldest', 'name-asc', 'name-desc', 'price-desc', 'price-asc', 'qty-desc', 'set-asc', 'number-asc', 'type-asc', 'color-asc', 'rarity-desc', 'rarity-asc', 'language-asc', 'favorite-first'];
+    if (g === 'sports') return all.filter(k => k !== 'type-asc' && k !== 'color-asc' && k !== 'language-asc');
+    if (g === 'pokemon') return all.filter(k => k !== 'color-asc');
+    if (g === 'mtg') return all.filter(k => k !== 'type-asc');
+    return all;
+  };
+  const availableSortKeys = sortKeysForGame(gameFilter);
+
   const switchGameTab = (nextGame) => {
     if (nextGame === gameFilter) return;
     setGameFilter(nextGame);
-    // Clear game-scoped filters so switching from Pokémon to Sports never
-    // leaves a stale set/rarity/finish filter hiding the new game's cards.
+    // Clear game-scoped filters so switching tabs never leaves a stale
+    // set/rarity/type/finish/sort filter hiding the new game's cards.
+    setLocationFilter([]);
     setSetFilter([]);
     setTypeFilter([]);
     setSupertypeFilter([]);
@@ -524,6 +554,10 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     setCmcFilter([]);
     setPrintingFilter([]);
     setLanguageFilter([]);
+    setSealedLinkFilter([]);
+    setRookiesOnly(false);
+    if (nextGame === 'sports') setNotCheckedOutOnly(false);
+    if (!sortKeysForGame(nextGame).includes(sortBy)) setSortBy('added-newest');
   };
 
   const activeFilterCount =
@@ -536,18 +570,18 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     + (tradeOnly ? 1 : 0)
     + (favoriteOnly ? 1 : 0)
     + (duplicatesOnly ? 1 : 0)
-    + (notCheckedOutOnly ? 1 : 0);
+    + (notCheckedOutOnly ? 1 : 0)
+    + (rookiesOnly ? 1 : 0);
 
   const clearAllFilters = () => {
     setSearchFilter('');
-    setGameFilter('');
     setLocationFilter([]); setRarityFilter([]); setConditionFilter([]); setGraderFilter([]);
     setPrintingFilter([]); setSetFilter([]); setTypeFilter([]); setSupertypeFilter([]);
     setCmcFilter([]); setLanguageFilter([]);
     setSealedLinkFilter([]);
     setMinPriceFilter(''); setMaxPriceFilter('');
     setTradeOnly(false); setFavoriteOnly(false); setDuplicatesOnly(false);
-    setNotCheckedOutOnly(false);
+    setNotCheckedOutOnly(false); setRookiesOnly(false);
   };
 
   // With Magic picked, the search box also takes Scryfall syntax (t:creature c:g
@@ -583,7 +617,9 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                             item.name.toLowerCase().includes(translatedSearch) ||
                             (item.printed_name || '').toLowerCase().includes(rawSearch) ||
                             (item.set_name || '').toLowerCase().includes(translatedSearch) ||
-                            (item.number || '').includes(searchFilter);
+                            (item.number || '').includes(searchFilter) ||
+                            (item.supertype || '').toLowerCase().includes(rawSearch) ||
+                            (item.types || []).some(tp => String(tp).toLowerCase().includes(rawSearch));
       const matchesLocation = locationFilter.length === 0 ? true :
                               locationFilter.some(f => f === 'unassigned' ? !item.location_id : item.location_id == f);
       // "All games" still means only the games the user has chosen to see: a hidden
@@ -614,11 +650,12 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
       const matchesMinPrice = minPriceFilter === '' ? true : price >= parseFloat(minPriceFilter);
       const matchesMaxPrice = maxPriceFilter === '' ? true : price <= parseFloat(maxPriceFilter);
       const matchesNotCheckedOut = !notCheckedOutOnly || (item.checked_out_qty || 0) === 0;
+      const matchesRookie = !rookiesOnly || isRookieCard(item);
 
       return matchesSearch && matchesGame && matchesLocation && matchesRarity && matchesCondition &&
              matchesPrinting && matchesSet && matchesType && matchesSupertype &&
              matchesCmc && matchesLanguage && matchesSealedLink && matchesFavorite && matchesDuplicate &&
-             matchesGrader && matchesMinPrice && matchesMaxPrice && matchesNotCheckedOut;
+             matchesGrader && matchesMinPrice && matchesMaxPrice && matchesNotCheckedOut && matchesRookie;
     });
 
     if (sortBy === 'qty-desc') {
@@ -627,7 +664,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
       sortCardsByOrder(result, SORT_CRITERIA[sortBy] || SORT_CRITERIA['added-newest'], undefined, setsList);
     }
     return result;
-  }, [collection, searchFilter, syntaxFilter, gameFilter, locationFilter, rarityFilter, conditionFilter, printingFilter, setFilter, typeFilter, supertypeFilter, cmcFilter, languageFilter, sealedLinkFilter, favoriteOnly, isDuplicate, graderFilter, minPriceFilter, maxPriceFilter, notCheckedOutOnly, sortBy, setsList, namesReady]);
+  }, [collection, searchFilter, syntaxFilter, gameFilter, locationFilter, rarityFilter, conditionFilter, printingFilter, setFilter, typeFilter, supertypeFilter, cmcFilter, languageFilter, sealedLinkFilter, favoriteOnly, isDuplicate, graderFilter, minPriceFilter, maxPriceFilter, notCheckedOutOnly, rookiesOnly, sortBy, setsList, namesReady]);
 
   // Group duplicate cards if stack option is active. Each tile keeps the ids of
   // the rows it stands for, which is what a quantity edit in the popup works on.
@@ -754,7 +791,13 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
               <input
                 type="text"
                 className="input-control"
-                placeholder={t('collection.searchPlaceholder')}
+                placeholder={t(
+                  gameFilter === 'mtg' ? 'collection.searchPlaceholderMtg'
+                    : gameFilter === 'pokemon' ? 'collection.searchPlaceholderPokemon'
+                      : gameFilter === 'lorcana' ? 'collection.searchPlaceholderLorcana'
+                        : gameFilter === 'sports' ? 'collection.searchPlaceholderSports'
+                          : 'collection.searchPlaceholder'
+                )}
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 style={{ width: '100%', paddingLeft: '2.5rem' }}
@@ -765,7 +808,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
 
           <Field label={t('collection.sortBy')}>
             <select className="select-control" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-              {['added-newest', 'added-oldest', 'name-asc', 'name-desc', 'price-desc', 'price-asc', 'qty-desc', 'set-asc', 'number-asc', 'type-asc', 'color-asc', 'rarity-desc', 'rarity-asc', 'language-asc', 'favorite-first']
+              {availableSortKeys
                 .map(key => <option key={key} value={key}>{t(`collection.sort.${key}`)}</option>)}
             </select>
           </Field>
@@ -807,12 +850,12 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                   onChange={setLocationFilter}
                   options={[
                     { value: 'unassigned', label: t('bulk.unassignedPile') },
-                    ...locations.map(loc => ({ value: loc.id, label: loc.name }))
+                    ...gameLocations.map(loc => ({ value: loc.id, label: loc.name }))
                   ]}
                 />
               </Field>
 
-              {gameFilter !== 'sports' && (
+              {gameFilter !== 'sports' && sealedUnitOptions.length > 0 && (
                 <Field label={t('collection.fSealedLink')}>
                   <MultiSelectDropdown
                     label={t('collection.fSealedLink')}
@@ -827,47 +870,86 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 </Field>
               )}
 
-              <Field label={t('collection.fSet')}>
-                <MultiSelectDropdown
-                  label={t('collection.fSet')}
-                  allLabel={t('collection.allSets')}
-                  value={setFilter}
-                  onChange={setSetFilter}
-                  options={uniqueSets.map(s => ({ value: s, label: s }))}
-                />
-              </Field>
-
-              <Field label={gameFilter === 'sports' ? t('sports.sport') : t('collection.fSupertype')}>
-                <MultiSelectDropdown
-                  label={gameFilter === 'sports' ? t('sports.sport') : t('collection.fSupertype')}
-                  allLabel={gameFilter === 'sports' ? t('sets.allSports') : t('collection.allSupertypes')}
-                  value={supertypeFilter}
-                  onChange={setSupertypeFilter}
-                  options={uniqueSupertypes.map(s => ({ value: s, label: s }))}
-                />
-              </Field>
-
-              {gameFilter !== 'sports' && (
-                <Field label={t('collection.fType')}>
+              {uniqueSets.length > 0 && (
+                <Field label={t('collection.fSet')}>
                   <MultiSelectDropdown
-                    label={t('collection.fType')}
-                    allLabel={t('collection.allTypes')}
-                    value={typeFilter}
-                    onChange={setTypeFilter}
-                    options={uniqueTypes.map(t => ({value: t, label: t}))}
+                    label={t('collection.fSet')}
+                    allLabel={t('collection.allSets')}
+                    value={setFilter}
+                    onChange={setSetFilter}
+                    options={uniqueSets.map(s => ({ value: s, label: s }))}
                   />
                 </Field>
               )}
 
-              <Field label={t('collection.fRarity')}>
-                <MultiSelectDropdown
-                  label={t('collection.fRarity')}
-                  allLabel={t('collection.allRarities')}
-                  value={rarityFilter}
-                  onChange={setRarityFilter}
-                  options={uniqueRarities.map(r => ({value: r, label: r}))}
-                />
-              </Field>
+              {gameFilter !== 'mtg' && uniqueSupertypes.length > 0 && (
+                <Field label={
+                  gameFilter === 'sports' ? t('sports.sport')
+                    : gameFilter === 'pokemon' ? t('collection.fCategory')
+                      : gameFilter === 'lorcana' ? t('collection.fCardType')
+                        : t('collection.fSupertype')
+                }>
+                  <MultiSelectDropdown
+                    label={
+                      gameFilter === 'sports' ? t('sports.sport')
+                        : gameFilter === 'pokemon' ? t('collection.fCategory')
+                          : gameFilter === 'lorcana' ? t('collection.fCardType')
+                            : t('collection.fSupertype')
+                    }
+                    allLabel={
+                      gameFilter === 'sports' ? t('sets.allSports')
+                        : gameFilter === 'pokemon' ? t('collection.allCategories')
+                          : gameFilter === 'lorcana' ? t('collection.allCardTypes')
+                            : t('collection.allSupertypes')
+                    }
+                    value={supertypeFilter}
+                    onChange={setSupertypeFilter}
+                    options={uniqueSupertypes.map(s => ({ value: s, label: s }))}
+                  />
+                </Field>
+              )}
+
+              {uniqueTypes.length > 0 && (
+                <Field label={
+                  gameFilter === 'mtg' ? t('collection.fColor')
+                    : gameFilter === 'pokemon' ? t('collection.fEnergyType')
+                      : gameFilter === 'lorcana' ? t('collection.fInk')
+                        : gameFilter === 'sports' ? t('collection.fTeam')
+                          : t('collection.fType')
+                }>
+                  <MultiSelectDropdown
+                    label={
+                      gameFilter === 'mtg' ? t('collection.fColor')
+                        : gameFilter === 'pokemon' ? t('collection.fEnergyType')
+                          : gameFilter === 'lorcana' ? t('collection.fInk')
+                            : gameFilter === 'sports' ? t('collection.fTeam')
+                              : t('collection.fType')
+                    }
+                    allLabel={
+                      gameFilter === 'mtg' ? t('collection.allColors')
+                        : gameFilter === 'pokemon' ? t('collection.allEnergyTypes')
+                          : gameFilter === 'lorcana' ? t('collection.allInks')
+                            : gameFilter === 'sports' ? t('collection.allTeams')
+                              : t('collection.allTypes')
+                    }
+                    value={typeFilter}
+                    onChange={setTypeFilter}
+                    options={uniqueTypes.map(tp => ({ value: tp, label: tp }))}
+                  />
+                </Field>
+              )}
+
+              {uniqueRarities.length > 0 && (
+                <Field label={t('collection.fRarity')}>
+                  <MultiSelectDropdown
+                    label={t('collection.fRarity')}
+                    allLabel={t('collection.allRarities')}
+                    value={rarityFilter}
+                    onChange={setRarityFilter}
+                    options={uniqueRarities.map(r => ({ value: r, label: r }))}
+                  />
+                </Field>
+              )}
 
               <Field label={t('card.condition')}>
                 <MultiSelectDropdown
@@ -906,10 +988,10 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
               </Field>
 
               {uniqueCmcs.length > 0 && (
-                <Field label={t('collection.fManaValue')}>
+                <Field label={gameFilter === 'lorcana' ? t('collection.fInkCost') : t('collection.fManaValue')}>
                   <MultiSelectDropdown
-                    label={t('collection.fManaValue')}
-                    allLabel={t('collection.allManaValues')}
+                    label={gameFilter === 'lorcana' ? t('collection.fInkCost') : t('collection.fManaValue')}
+                    allLabel={gameFilter === 'lorcana' ? t('collection.allInkCosts') : t('collection.allManaValues')}
                     value={cmcFilter}
                     onChange={setCmcFilter}
                     options={uniqueCmcs.map(c => ({ value: String(c), label: String(c) }))}
@@ -986,12 +1068,23 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 </label>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <input type="checkbox" id="notCheckedOutOpt" checked={notCheckedOutOnly} onChange={(e) => setNotCheckedOutOnly(e.target.checked)} style={{ width: '14px', height: '14px', cursor: 'pointer' }} />
-                <label htmlFor="notCheckedOutOpt" style={{ cursor: 'pointer', margin: 0, fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
-                  {t('collection.notInCheckedOutDeck')}
-                </label>
-              </div>
+              {gameFilter !== 'sports' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <input type="checkbox" id="notCheckedOutOpt" checked={notCheckedOutOnly} onChange={(e) => setNotCheckedOutOnly(e.target.checked)} style={{ width: '14px', height: '14px', cursor: 'pointer' }} />
+                  <label htmlFor="notCheckedOutOpt" style={{ cursor: 'pointer', margin: 0, fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                    {t('collection.notInCheckedOutDeck')}
+                  </label>
+                </div>
+              )}
+
+              {hasSportsRookies && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <input type="checkbox" id="rookiesOnlyOpt" checked={rookiesOnly} onChange={(e) => setRookiesOnly(e.target.checked)} style={{ width: '14px', height: '14px', cursor: 'pointer' }} />
+                  <label htmlFor="rookiesOnlyOpt" style={{ cursor: 'pointer', margin: 0, fontSize: '0.75rem', color: 'var(--accent-yellow)', fontWeight: 600 }}>
+                    {t('sets.rookiesOnly')}
+                  </label>
+                </div>
+              )}
 
               {activeFilterCount > 0 && (
                 <button className="btn btn-secondary" onClick={clearAllFilters} style={{ marginLeft: 'auto', fontSize: '0.72rem', padding: '0.3rem 0.7rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
