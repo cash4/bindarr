@@ -297,6 +297,72 @@ async function fetchCardSightPriceById({ cardId, parallelId, grader, grade, apiK
 }
 
 // Chain CardSight catalog search -> pricing/{card_id}, with fallback to
+// Search CardSight's catalog by structured card fields (player, year, set/brand,
+// collector number, sport) to resolve a CardSight card UUID for clean catalog
+// art, pricing, and matching against imported CardSight checklists.
+async function lookupCardSightCatalogCard({ player, year, brand, setName, number, sport, apiKey }) {
+  if (!apiKey || !player) return null;
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  try {
+    const catQs = new URLSearchParams({
+      q: [player, number].filter(Boolean).join(' '),
+      type: 'card',
+      take: '12',
+    });
+    if (year && /^\d{4}/.test(year)) catQs.set('year', year.slice(0, 4));
+    const seg = CARDSIGHT_SEGMENTS[String(sport || '').toLowerCase()];
+    if (seg) catQs.set('segment', seg);
+    const catResp = await cardsightFetch(`${baseUrl}/v1/catalog/search?${catQs.toString()}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!catResp.ok) return null;
+    const catData = await catResp.json();
+    const items = Array.isArray(catData?.cards) ? catData.cards
+      : (Array.isArray(catData?.results) ? catData.results : (Array.isArray(catData?.data) ? catData.data : []));
+    if (!items.length) return null;
+
+    const wantNum = String(number || '').replace(/^#/, '').trim().toLowerCase();
+    const wantPlayer = String(player || '').trim().toLowerCase();
+    const wantSetWords = `${setName || ''} ${brand || ''}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(w => w.length >= 3 && !['the', 'and', 'base', 'set', 'cards', 'card'].includes(w));
+
+    let bestItem = null;
+    let bestScore = -1;
+    for (const it of items) {
+      const itId = cleanText(it?.id || it?.card_id, 80);
+      if (!UUID_RE.test(itId)) continue;
+      const itNum = String(it?.number || '').replace(/^#/, '').trim().toLowerCase();
+      const itName = String(it?.name || '').toLowerCase();
+      const itSet = `${it?.releaseName || ''} ${it?.setName || ''} ${it?.set?.name || ''} ${it?.manufacturer || ''}`.toLowerCase();
+
+      // Player name must match at least last name or full name; if number was
+      // provided and candidate has a number, require number match.
+      const lastWord = wantPlayer.split(/\s+/).pop() || '';
+      if (wantPlayer && !itName.includes(wantPlayer) && (!lastWord || !itName.includes(lastWord))) continue;
+      if (wantNum && itNum && itNum !== wantNum) continue;
+
+      let score = 0;
+      if (wantPlayer && itName.includes(wantPlayer)) score += 10;
+      else score += 4;
+      if (wantNum && itNum === wantNum) score += 10;
+      for (const w of wantSetWords) {
+        if (itSet.includes(w)) score += 3;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestItem = { cardsight_id: itId, item: it };
+      }
+    }
+    return bestItem;
+  } catch {
+    return null;
+  }
+}
+
 // /v1/pricing/search by listing title for manually entered or Gemini-identified cards.
 async function lookupCardSightPrice({ cardsightId, parallelId, player, year, brand, setName, number, parallel, sport, grader, grade, apiKey }) {
   // 1. Direct lookup if we already have a CardSight card UUID.
@@ -711,25 +777,64 @@ router.post('/cards', async (req, res) => {
     if (extraNotes) noteParts.push(extraNotes);
     const notes = noteParts.join(' · ');
 
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    let cardsightId = UUID_RE.test(cleanText(body.cardsight_id, 80)) ? cleanText(body.cardsight_id, 80) : '';
+    const cardsightKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
+
+    // If the card came from Gemini or manual entry without a CardSight UUID,
+    // look it up in CardSight's catalog using the user's confirmed fields so we
+    // can attach clean catalog art, pricing, and link to any imported checklist.
+    if (!cardsightId && cardsightKey && player) {
+      const matched = await lookupCardSightCatalogCard({
+        player,
+        year,
+        brand,
+        setName,
+        number,
+        sport,
+        apiKey: cardsightKey,
+      });
+      if (matched?.cardsight_id) cardsightId = matched.cardsight_id;
+    }
+
     const setId = `sports-${slugify(setName)}`;
-    // If this set already has a checklist card matching (set_id, number, parallel),
-    // link to that existing checklist row so Browse flips it from Missing -> Owned
-    // and attaches the scanned front/back photos to it.
+    // Link to an existing checklist row (either an imported CardSight card by
+    // UUID/set_name or a custom sports set by set_id) so Browse flips Missing -> Owned.
     let existing = null;
-    if (number) {
+    if (cardsightId) {
       existing = await db.get(
-        `SELECT id, image_url, image_url_back, price_trend
+        `SELECT id, set_id, set_name, image_url, image_url_back, price_trend
            FROM card_cache
-          WHERE game = 'sports' AND LOWER(set_id) = LOWER(?) AND LOWER(number) = LOWER(?)
-            AND LOWER(COALESCE(rarity, 'Base')) = LOWER(?)
+          WHERE game = 'sports' AND id = ?
           LIMIT 1`,
-        [setId, number, parallel]
+        [`cardsight-${cardsightId}`]
       );
     }
-    const cardId = existing ? existing.id : `sports-${crypto.randomUUID()}`;
+    if (!existing && number) {
+      existing = await db.get(
+        `SELECT id, set_id, set_name, image_url, image_url_back, price_trend
+           FROM card_cache
+          WHERE game = 'sports'
+            AND (LOWER(set_id) = LOWER(?) OR LOWER(set_name) = LOWER(?))
+            AND LOWER(number) = LOWER(?)
+            AND LOWER(COALESCE(rarity, 'Base')) = LOWER(?)
+          LIMIT 1`,
+        [setId, setName, number, parallel]
+      );
+    }
+    const cardId = existing ? existing.id : (cardsightId ? `cardsight-${cardsightId}` : `sports-${crypto.randomUUID()}`);
 
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const cardsightId = UUID_RE.test(cleanText(body.cardsight_id, 80)) ? cleanText(body.cardsight_id, 80) : '';
+    // If we resolved a CardSight UUID and no market value was entered yet, fetch pricing.
+    let resolvedMarketValue = marketValue;
+    if (resolvedMarketValue == null && cardsightId && cardsightKey) {
+      const priced = await fetchCardSightPriceById({
+        cardId: cardsightId,
+        grader,
+        grade,
+        apiKey: cardsightKey,
+      }).catch(() => null);
+      if (priced?.price != null) resolvedMarketValue = priced.price;
+    }
 
     let imageUrl = existing?.image_url || '';
     let imageUrlBack = existing?.image_url_back || null;
@@ -775,7 +880,7 @@ router.post('/cards', async (req, res) => {
             WHERE id = ?`,
           [
             displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
-            imageUrl, imageUrlBack, marketValue, marketValue, cardId,
+            imageUrl, imageUrlBack, resolvedMarketValue, resolvedMarketValue, cardId,
           ]
         );
       } else {
@@ -787,14 +892,16 @@ router.post('/cards', async (req, res) => {
           [
             cardId, displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
             parallel, setId, setName, number,
-            imageUrl, imageUrlBack, marketValue || 0,
+            imageUrl, imageUrlBack, resolvedMarketValue || 0,
           ]
         );
       }
 
-      await upsertSportsSet({ setId, setName, sport, year });
+      if (!existing?.set_id) {
+        await upsertSportsSet({ setId, setName, sport, year });
+      }
 
-      const marketValueSource = marketValue != null && marketValue > 0
+      const marketValueSource = resolvedMarketValue != null && resolvedMarketValue > 0
         ? (cleanText(body.price_source, 40).toLowerCase() === 'cardsight' || cardsightId ? 'CardSight' : 'manual')
         : null;
       const inserted = [];
@@ -807,7 +914,7 @@ router.post('/cards', async (req, res) => {
            ) VALUES (?, ?, 1, ?, ?, 'English', ?, ?, ?, ?, ?, ?, ?, 'collection', 'sports')`,
           [
             cardId, req.user.id, condition, printing,
-            purchasePrice, marketValue, marketValueSource, grader, grade, certNumber || null, notes,
+            purchasePrice, resolvedMarketValue, marketValueSource, grader, grade, certNumber || null, notes,
           ]
         );
         inserted.push(r.lastID);
