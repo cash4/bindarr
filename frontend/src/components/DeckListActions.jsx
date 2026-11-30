@@ -1,7 +1,17 @@
 import { useState, useEffect } from 'react';
-import { ListChecks, PackagePlus, X } from 'lucide-react';
+import { ListChecks, PackagePlus, Plus, X } from 'lucide-react';
 import Modal from './Modal';
 import { useT } from '../utils/i18n';
+
+const QUICK_CONTAINER_TYPES = [
+  'Deck Box',
+  'Binder',
+  'Toploader Binder',
+  'Box',
+  'Toploader Box',
+  'Tin / Case',
+  'Other',
+];
 
 // Two deck-level actions that live beside the deck builder rather than in it:
 // "what's missing" (build or refresh the deck's missing list) and "add this deck
@@ -12,6 +22,10 @@ export default function DeckListActions({ deck, showToast, onCollectionChanged }
   const [collectOpen, setCollectOpen] = useState(false);
   const [locations, setLocations] = useState([]);
   const [locationId, setLocationId] = useState('');
+  const [creatingContainer, setCreatingContainer] = useState(false);
+  const [newContainerName, setNewContainerName] = useState('');
+  const [newContainerType, setNewContainerType] = useState('Deck Box');
+  const [savingContainer, setSavingContainer] = useState(false);
 
 
   useEffect(() => {
@@ -24,6 +38,44 @@ export default function DeckListActions({ deck, showToast, onCollectionChanged }
       .catch(() => {});
     return () => { cancelled = true; };
   }, [collectOpen]);
+
+  const openCreateContainer = () => {
+    setNewContainerName(deck?.name || '');
+    setNewContainerType('Deck Box');
+    setCreatingContainer(true);
+  };
+
+  const createContainer = async () => {
+    const trimmed = newContainerName.trim();
+    if (!trimmed || savingContainer) return;
+    setSavingContainer(true);
+    try {
+      const res = await fetch('/api/locations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmed,
+          type: newContainerType,
+          game: deck?.game || 'any',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || t('lists.errCreateContainer'));
+        return;
+      }
+      const created = { id: data.id, name: trimmed, type: newContainerType };
+      setLocations(prev => [...prev, created]);
+      setLocationId(String(data.id));
+      setCreatingContainer(false);
+      showToast(t('lists.containerCreated', { name: trimmed }));
+    } catch (err) {
+      console.error(err);
+      showToast(t('lists.errCreateContainer'));
+    } finally {
+      setSavingContainer(false);
+    }
+  };
 
   const buildMissing = async () => {
     setBusy(true);
@@ -89,9 +141,69 @@ export default function DeckListActions({ deck, showToast, onCollectionChanged }
                 {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>
             </label>
+            {!creatingContainer ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={openCreateContainer}
+                style={{ alignSelf: 'flex-start', fontSize: '0.78rem', padding: '0.35rem 0.65rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+              >
+                <Plus size={14} /> {t('lists.createContainerAction')}
+              </button>
+            ) : (
+              <div style={{
+                padding: '0.75rem',
+                borderRadius: 'var(--radius-sm)',
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border-glass)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.5rem',
+              }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-strong)' }}>
+                  {t('lists.createContainerTitle')}
+                </span>
+                <input
+                  type="text"
+                  className="input-control"
+                  value={newContainerName}
+                  onChange={(e) => setNewContainerName(e.target.value)}
+                  placeholder={t('lists.createContainerNamePlaceholder')}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); createContainer(); } }}
+                />
+                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <select
+                    className="select-control"
+                    value={newContainerType}
+                    onChange={(e) => setNewContainerType(e.target.value)}
+                    style={{ flex: 1 }}
+                  >
+                    {QUICK_CONTAINER_TYPES.map(type => (
+                      <option key={type} value={type}>{type}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setCreatingContainer(false)}
+                    disabled={savingContainer}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={createContainer}
+                    disabled={savingContainer || !newContainerName.trim()}
+                  >
+                    {savingContainer ? t('common.saving') : t('lists.createContainerConfirm')}
+                  </button>
+                </div>
+              </div>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-              <button className="btn btn-secondary" onClick={() => setCollectOpen(false)}>{t('common.cancel')}</button>
-              <button className="btn btn-primary" onClick={collect} disabled={busy}>{t('lists.collectConfirm')}</button>
+              <button className="btn btn-secondary" onClick={() => { setCollectOpen(false); setCreatingContainer(false); }}>{t('common.cancel')}</button>
+              <button className="btn btn-primary" onClick={collect} disabled={busy || savingContainer}>{t('lists.collectConfirm')}</button>
             </div>
         </Modal>
       )}
