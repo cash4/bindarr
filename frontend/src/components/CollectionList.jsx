@@ -491,11 +491,11 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
   const selectedGames = useMemo(() => {
     if (!selectMode || !selectedIds.size) return [];
     const gs = new Set();
-    for (const item of filteredCollection) {
+    for (const item of collection) {
       if (selectedIds.has(item.entry_id) && item.game) gs.add(item.game);
     }
     return [...gs];
-  }, [selectMode, selectedIds, filteredCollection]);
+  }, [selectMode, selectedIds, collection]);
   const singleSelectedGame = selectedGames.length === 1 ? selectedGames[0] : (gameFilter || '');
   const { finishes: bulkFinishOptions } = useFinishes(singleSelectedGame || 'pokemon');
   const bulkSetOptions = useMemo(() => {
