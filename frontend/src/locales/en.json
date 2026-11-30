@@ -1219,6 +1219,7 @@
   "scan.setSearchMtg": "Search set name or code (e.g. Foundations, FDN)",
   "scan.setSearchPokemon": "Search set name or id (e.g. Surging Sparks, sv8)",
   "scan.adjustAndAdd": "Adjust & Add",
+  "scan.confirmMatch": "Confirm Match",
   "scan.exactMatch": "Exact Match Identified!",
   "admin.title": "Trainer Administration",
   "admin.subtitle": "Maintain users, assign roles, reset passwords, and monitor system metrics.",
