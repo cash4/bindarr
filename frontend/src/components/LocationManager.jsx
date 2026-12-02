@@ -1379,6 +1379,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
           onCreate={handleCreateLocation}
           setsList={setsList}
           filterFieldOptions={filterFieldOptions}
+          cards={allCards}
         />
       )}
 
@@ -1391,6 +1392,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
           setCompRuleDraft={setCompRuleDraft}
           setsList={setsList}
           filterFieldOptions={filterFieldOptions}
+          game={selectedLoc?.game || 'any'}
+          cards={allCards}
           saveCompartmentRules={saveCompartmentRules}
         />
       )}
@@ -1409,6 +1412,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
           isBinderType={isBinderType}
           setsList={setsList}
           filterFieldOptions={filterFieldOptions}
+          cards={allCards}
           nameDraft={nameDraft}
           setNameDraft={setNameDraft}
           countDraft={countDraft}

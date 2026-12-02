@@ -32,7 +32,7 @@ const compartmentKind = (type) => (isBinderType(type) ? 'page' : 'row');
 
 const STEPS = ['type', 'layout', 'sort', 'filing'];
 
-export default function CreateContainerModal({ onClose, onCreate, setsList = [], filterFieldOptions = {} }) {
+export default function CreateContainerModal({ onClose, onCreate, setsList = [], filterFieldOptions = {}, cards = null }) {
   const { t } = useT();
   const [step, setStep] = useState(0);
   const [type, setType] = useState('Binder');
@@ -177,7 +177,7 @@ export default function CreateContainerModal({ onClose, onCreate, setsList = [],
             <p style={{ fontSize: '0.68rem', color: 'var(--text-muted)', margin: 0 }}>
               {t('container.filingHint')}
             </p>
-            <FilterBuilder value={filterDraft} onChange={setFilterDraft} setsList={setsList} fieldOptions={filterFieldOptions} />
+            <FilterBuilder value={filterDraft} onChange={setFilterDraft} setsList={setsList} fieldOptions={filterFieldOptions} game={game} cards={cards} />
           </div>
         )}
 

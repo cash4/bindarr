@@ -195,9 +195,111 @@ const KNOWN_OPTIONS = {
   color_identity: ['W', 'U', 'B', 'R', 'G', 'Colorless']
 };
 
-export function FilterBuilder({ value, onChange, setsList = [], fieldOptions = {} }) {
+function cardFieldValues(card, field) {
+  if (!card) return [];
+  const raw = card[field];
+  if (Array.isArray(raw)) return raw.filter(v => v !== null && v !== undefined && v !== '').map(String);
+  if (raw !== null && raw !== undefined && raw !== '') return [String(raw)];
+  return [];
+}
+
+function cardMatchesRule(card, rule) {
+  if (!rule || !rule.field) return true;
+  const vals = cardFieldValues(card, rule.field);
+  const want = String(rule.value ?? '').trim().toLowerCase();
+  if (rule.operator !== 'exists' && !want) return true;
+  let hit = false;
+  if (rule.operator === 'exists') hit = vals.length > 0;
+  else if (rule.operator === 'equals') hit = vals.some(v => v.toLowerCase() === want);
+  else if (rule.operator === 'contains') hit = vals.some(v => v.toLowerCase().includes(want));
+  else if (['>', '<', '>=', '<='].includes(rule.operator)) {
+    const nWant = parseFloat(want);
+    if (!Number.isFinite(nWant)) return true;
+    hit = vals.some(v => {
+      const n = parseFloat(v);
+      if (!Number.isFinite(n)) return false;
+      if (rule.operator === '>') return n > nWant;
+      if (rule.operator === '<') return n < nWant;
+      if (rule.operator === '>=') return n >= nWant;
+      return n <= nWant;
+    });
+  }
+  return rule.action === 'exclude' ? !hit : hit;
+}
+
+const POKEMON_SUPERTYPES = new Set(['pokémon', 'pokemon', 'trainer', 'energy']);
+const SPORTS_SUPERTYPES = new Set(['baseball', 'basketball', 'football', 'hockey', 'soccer']);
+
+function inferGameFromContext(containerGame, priorRules, setMetaByCode, setMetaByName) {
+  if (containerGame && containerGame !== 'any') return String(containerGame).toLowerCase();
+  for (const r of priorRules) {
+    if (r.action !== 'include' || r.operator !== 'equals' || !r.value) continue;
+    const v = String(r.value).trim().toLowerCase();
+    if (r.field === 'supertype') {
+      if (POKEMON_SUPERTYPES.has(v)) return 'pokemon';
+      if (SPORTS_SUPERTYPES.has(v)) return 'sports';
+    }
+    if (r.field === 'set_id') {
+      const m = setMetaByCode.get(v);
+      if (m?.game) return String(m.game).toLowerCase();
+    }
+    if (r.field === 'set_name') {
+      const m = setMetaByName.get(v);
+      if (m?.game) return String(m.game).toLowerCase();
+    }
+  }
+  return null;
+}
+
+export function FilterBuilder({ value, onChange, setsList = [], fieldOptions = {}, game = 'any', cards = null }) {
   const { t } = useT();
   const rules = Array.isArray(value) ? value : [];
+
+  // Build set lookup maps so Set Code shows "sv08 — Surging Sparks (SSP)" and
+  // Set Name shows "Surging Sparks (sv08 / SSP)".
+  const setMetaByCode = new Map();
+  const setMetaByName = new Map();
+  for (const s of (setsList || [])) {
+    if (!s || !s.id) continue;
+    const bare = s.game === 'mtg' ? String(s.id).replace(/^mtg-/, '') : String(s.id);
+    const entry = {
+      id: bare,
+      rawId: String(s.id),
+      name: s.name || '',
+      ptcgo: s.ptcgo_code || '',
+      game: s.game || '',
+    };
+    setMetaByCode.set(bare.toLowerCase(), entry);
+    setMetaByCode.set(String(s.id).toLowerCase(), entry);
+    if (s.name) setMetaByName.set(String(s.name).toLowerCase(), entry);
+  }
+  if (Array.isArray(cards)) {
+    for (const c of cards) {
+      if (c.set_id && !setMetaByCode.has(String(c.set_id).toLowerCase())) {
+        setMetaByCode.set(String(c.set_id).toLowerCase(), {
+          id: String(c.set_id),
+          rawId: String(c.set_id),
+          name: c.set_name || '',
+          ptcgo: '',
+          game: c.game || '',
+        });
+      }
+    }
+  }
+
+  const formatSetCodeLabel = (code) => {
+    const m = setMetaByCode.get(String(code).toLowerCase());
+    if (!m || !m.name) return code;
+    const ptcgo = m.ptcgo && m.ptcgo.toLowerCase() !== String(code).toLowerCase() ? ` (${m.ptcgo.toUpperCase()})` : '';
+    return `${code} — ${m.name}${ptcgo}`;
+  };
+
+  const formatSetNameLabel = (name) => {
+    const m = setMetaByName.get(String(name).toLowerCase());
+    if (!m) return name;
+    const codes = [m.id, m.ptcgo && m.ptcgo.toLowerCase() !== m.id.toLowerCase() ? m.ptcgo.toUpperCase() : ''].filter(Boolean);
+    return codes.length ? `${name} (${codes.join(' / ')})` : name;
+  };
 
   const addRule = () => {
     onChange([...rules, { id: Date.now().toString(), action: 'exclude', field: 'types', operator: 'equals', value: '' }]);
@@ -222,18 +324,52 @@ export function FilterBuilder({ value, onChange, setsList = [], fieldOptions = {
         </div>
       )}
 
-      {rules.map((rule) => {
-        // Prefer values from the user's actual collection; fall back to the
-        // hardcoded list (or the set catalog) when none are owned yet.
-        let options = fieldOptions[rule.field] || [];
-        if (options.length === 0) {
-          options = KNOWN_OPTIONS[rule.field] || [];
-          if (rule.field === 'set_name') options = setsList.map(s => s.name);
-          // Magic cards carry Scryfall's bare code ("mh3"), where the sets table
-          // prefixes the id ("mtg-mh3"): a rule on the prefixed one never matched.
-          if (rule.field === 'set_id') options = setsList.map(s => (s.game === 'mtg' ? String(s.id).replace(/^mtg-/, '') : s.id));
+      {rules.map((rule, ruleIdx) => {
+        const priorRules = rules.slice(0, ruleIdx);
+        const inferredGame = inferGameFromContext(game, priorRules, setMetaByCode, setMetaByName);
+
+        // Scope candidate values to the selected container game AND all prior rules.
+        let rawOptions = [];
+        if (Array.isArray(cards) && cards.length > 0) {
+          const scopedCards = cards.filter(c => {
+            if (inferredGame && String(c.game || 'pokemon').toLowerCase() !== inferredGame) return false;
+            return priorRules.every(pr => cardMatchesRule(c, pr));
+          });
+          rawOptions = Array.from(new Set(scopedCards.flatMap(c => cardFieldValues(c, rule.field)))).sort();
+          if (rule.field === 'cmc') rawOptions.sort((a, b) => Number(a) - Number(b));
+        } else {
+          rawOptions = fieldOptions[rule.field] || [];
         }
-        
+
+        // For set_id / set_name, fall back to (or narrow) setsList by inferredGame when
+        // no owned cards match yet so you can still create rules for upcoming sets.
+        if (rawOptions.length === 0) {
+          if (rule.field === 'set_name') {
+            rawOptions = (setsList || [])
+              .filter(s => !inferredGame || String(s.game || '').toLowerCase() === inferredGame)
+              .map(s => s.name)
+              .filter(Boolean);
+          } else if (rule.field === 'set_id') {
+            rawOptions = (setsList || [])
+              .filter(s => !inferredGame || String(s.game || '').toLowerCase() === inferredGame)
+              .map(s => (s.game === 'mtg' ? String(s.id).replace(/^mtg-/, '') : s.id))
+              .filter(Boolean);
+          } else {
+            rawOptions = KNOWN_OPTIONS[rule.field] || [];
+          }
+        }
+        // Keep the rule's currently saved value selectable even if prior rules changed.
+        if (rule.value && !rawOptions.includes(rule.value)) {
+          rawOptions = [rule.value, ...rawOptions];
+        }
+
+        const options = rawOptions.map(val => ({
+          value: val,
+          label: rule.field === 'set_id'
+            ? formatSetCodeLabel(val)
+            : (rule.field === 'set_name' ? formatSetNameLabel(val) : val),
+        }));
+
         return (
           <div key={rule.id} style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', flexWrap: 'wrap', background: 'rgba(0,0,0,0.1)', padding: '0.4rem', borderRadius: '4px', border: '1px solid var(--border-glass)' }}>
             <select
@@ -249,7 +385,7 @@ export function FilterBuilder({ value, onChange, setsList = [], fieldOptions = {
               className="select-control"
               style={{ flex: 1, minWidth: '100px', padding: '0.2rem' }}
               value={rule.field}
-              onChange={(e) => updateRule(rule.id, { field: e.target.value })}
+              onChange={(e) => updateRule(rule.id, { field: e.target.value, value: '' })}
             >
               {FILTER_FIELDS.map(f => <option key={f} value={f}>{t(`filter.field.${f}`)}</option>)}
             </select>
@@ -273,7 +409,7 @@ export function FilterBuilder({ value, onChange, setsList = [], fieldOptions = {
                   onChange={(e) => updateRule(rule.id, { value: e.target.value })}
                 >
                   <option value="">{t('filter.selectValue')}</option>
-                  {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                  {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                 </select>
               ) : (
                 <>
@@ -287,7 +423,7 @@ export function FilterBuilder({ value, onChange, setsList = [], fieldOptions = {
                   />
                   {options.length > 0 && (
                     <datalist id={`opts-${rule.id}`}>
-                      {options.map(opt => <option key={opt} value={opt} />)}
+                      {options.map(opt => <option key={opt.value} value={opt.value} label={opt.label} />)}
                     </datalist>
                   )}
                 </>

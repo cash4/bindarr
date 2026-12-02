@@ -10,7 +10,7 @@ import { fillParts } from '../../utils/translate';
 // handlers live in LocationManager; these only render them.
 
 // Per-compartment filing-rule editor.
-export function CompartmentRulesModal({ rulesComp, setRulesComp, isBinderType, compRuleDraft, setCompRuleDraft, setsList, filterFieldOptions, saveCompartmentRules }) {
+export function CompartmentRulesModal({ rulesComp, setRulesComp, isBinderType, compRuleDraft, setCompRuleDraft, setsList, filterFieldOptions, game = 'any', cards = null, saveCompartmentRules }) {
   const { t } = useT();
   return (
     <Modal onClose={() => setRulesComp(null)} label={t('loc.compartmentRulesTitle', { name: rulesComp.display_label })} closeOnBackdrop={false}
@@ -19,7 +19,7 @@ export function CompartmentRulesModal({ rulesComp, setRulesComp, isBinderType, c
         <p style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', margin: 0 }}>
           {t(isBinderType ? 'loc.compartmentRulesHintPage' : 'loc.compartmentRulesHintRow')}
         </p>
-        <FilterBuilder value={compRuleDraft} onChange={setCompRuleDraft} setsList={setsList} fieldOptions={filterFieldOptions} />
+        <FilterBuilder value={compRuleDraft} onChange={setCompRuleDraft} setsList={setsList} fieldOptions={filterFieldOptions} game={game} cards={cards} />
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
           <button className="btn btn-secondary" onClick={() => setRulesComp(null)}>{t('common.cancel')}</button>
           <button className="btn btn-primary" onClick={saveCompartmentRules}>{t('loc.saveRules')}</button>
@@ -46,7 +46,7 @@ export function CapacitySyncModal({ capacityUpdatePending, setCapacityUpdatePend
 }
 
 export default function ContainerSettingsModal({
-  selectedLoc, isBinderType, setsList, filterFieldOptions,
+  selectedLoc, isBinderType, setsList, filterFieldOptions, cards = null,
   nameDraft, setNameDraft, countDraft, setCountDraft, capacityDraft, setCapacityDraft,
   columnsDraft, setColumnsDraft, stackingDraft, setStackingDraft,
   mixFinishesDraft, setMixFinishesDraft, stackLimitDraft, setStackLimitDraft,
@@ -248,7 +248,7 @@ export default function ContainerSettingsModal({
           {t('loc.sortHint')}
         </span>
         <SortBuilder value={sortDraft} onChange={setSortDraft} />
-        <FilterBuilder value={filterDraft} onChange={setFilterDraft} setsList={setsList} fieldOptions={filterFieldOptions} />
+        <FilterBuilder value={filterDraft} onChange={setFilterDraft} setsList={setsList} fieldOptions={filterFieldOptions} game={selectedLoc?.game || 'any'} cards={cards} />
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '1rem' }}>
           <button className="btn btn-secondary" onClick={() => setShowRulesModal(false)}>{t('common.cancel')}</button>
