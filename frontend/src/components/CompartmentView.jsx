@@ -189,6 +189,7 @@ export default function CompartmentView({
   missingPockets = null,
   onMissingCardClick = null,
   onCardContextMenu = null,
+  showPrices = false,
 
   // Storage Management Props (can be omitted for read-only view)
   hideHeader = false,
@@ -250,6 +251,7 @@ export default function CompartmentView({
   artPockets = null
 }) {
   const { t } = useT();
+  const { show: showFx } = useFx();
   const isBinder = isBinderType(locationType);
   const isSelected = (entryId) => !!(selectedIds && selectedIds.has(entryId));
   const highlightSet = new Set(highlightEntryIds);
@@ -698,6 +700,19 @@ export default function CompartmentView({
                       <Layers size={9} style={{ color: 'var(--accent-yellow)' }} />
                       &times;{card.quantity}
                     </button>
+                  )}
+                  {showPrices && card.price_trend != null && (
+                    <span
+                      title={card.price_suspect ? `Questionable price (${card.price_suspect_reason || 'low sample'})` : undefined}
+                      style={{
+                        position: 'absolute', bottom: '3px', right: '3px', zIndex: 23,
+                        fontSize: '0.58rem', fontWeight: 800, padding: '1px 4px', borderRadius: '4px',
+                        background: 'rgba(0,0,0,0.82)', border: '1px solid rgba(250,204,21,0.35)',
+                        color: 'var(--accent-yellow)', pointerEvents: 'none', whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {showFx(card.price_trend, card.price_currency).text}{card.price_suspect ? ' ⚠' : ''}
+                    </span>
                   )}
                   {(pullMode ? pulledSet.has(card.entry_id) : card.checked_out_qty > 0) && (
                     <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.62)', borderRadius: '4px', zIndex: 22, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>

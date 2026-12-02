@@ -200,6 +200,12 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
 
   const [activePageIndex, setActivePageIndex] = useState(0);
   const [hideEmptyPages, setHideEmptyPages] = useState(false);
+  const [showBinderPrices, setShowBinderPrices] = useState(() => localStorage.getItem('bindarr_binder_show_prices') === '1');
+  const handleToggleBinderPrices = useCallback((next) => {
+    setShowBinderPrices(next);
+    if (next) localStorage.setItem('bindarr_binder_show_prices', '1');
+    else localStorage.removeItem('bindarr_binder_show_prices');
+  }, []);
   useEffect(() => {
     if (!selectedLocationId) { setHideEmptyPages(false); return; }
     setHideEmptyPages(localStorage.getItem(`bindarr_hide_empty_${selectedLocationId}`) === '1');
@@ -1673,6 +1679,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
                 setArtworkOpen={setArtworkOpen}
                 hideEmptyPages={hideEmptyPages}
                 onToggleHideEmpty={handleToggleHideEmpty}
+                showPrices={showBinderPrices}
+                onToggleShowPrices={handleToggleBinderPrices}
                 totalPageCount={compartments.length}
               />
             )}
@@ -1726,6 +1734,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
                   binderActiveEntryId={binderActiveEntryId}
                   setBinderActiveEntryId={setBinderActiveEntryId}
                   artByPage={artByPage}
+                  showPrices={showBinderPrices}
                   showToast={showToast}
                   onCardAdded={onUpdate}
                   onJumpToLocation={(locId) => { setSelectedLocationId(locId); setActivePageIndex(0); }}

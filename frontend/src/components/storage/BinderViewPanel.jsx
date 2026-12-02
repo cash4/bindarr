@@ -65,6 +65,7 @@ export function BinderPageNav({
   compartments, activePageIndex, setActivePageIndex, isMobile, selectedLoc,
   handleAddCompartment, artworkAvailable, setArtworkOpen,
   hideEmptyPages = false, onToggleHideEmpty = null, totalPageCount = null,
+  showPrices = false, onToggleShowPrices = null,
 }) {
   const { t } = useT();
   const total = totalPageCount ?? compartments.length;
@@ -134,6 +135,20 @@ export function BinderPageNav({
           </span>
         </label>
       )}
+      {onToggleShowPrices && (
+        <label
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.74rem', color: 'var(--text-secondary)', cursor: 'pointer', margin: 0, userSelect: 'none' }}
+          title="Show card market price badges on binder pockets"
+        >
+          <input
+            type="checkbox"
+            checked={showPrices}
+            onChange={(e) => onToggleShowPrices(e.target.checked)}
+            style={{ accentColor: 'var(--accent-yellow)', cursor: 'pointer' }}
+          />
+          <span>Prices</span>
+        </label>
+      )}
       {artworkAvailable && <button
         type="button"
         className="btn btn-secondary"
@@ -155,7 +170,7 @@ export default function BinderViewPanel({
   setInspectorCard, handleDeleteCard, handleMoveCard,
   currentRecSpot, recCard, focusEntryId, storage,
   moveMode, pickedEntryId, handlePickCard, handlePlaceSlot, dndEnabled,
-  binderActiveEntryId, setBinderActiveEntryId, artByPage, showToast, onCardAdded, onJumpToLocation,
+  binderActiveEntryId, setBinderActiveEntryId, artByPage, showPrices = false, showToast, onCardAdded, onJumpToLocation,
 }) {
   const { t } = useT();
   const [explodedStack, setExplodedStack] = useState(null);
@@ -392,6 +407,7 @@ export default function BinderViewPanel({
     activeEntryId: binderActiveEntryId,
     onActiveEntryIdChange: setBinderActiveEntryId,
     hideFocusedCardInfo: true,
+    showPrices,
     artPockets: artByPage.get(c.id) || null,
     missingPockets: missingByPage.get(c.id) || null,
     onMissingCardClick: (card, slotPos) => setMissingModal({
