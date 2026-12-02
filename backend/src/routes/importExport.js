@@ -6,7 +6,8 @@ const { wantCards } = require('../utils/defaultWishlist');
 const scryfallApi = require('../scryfallApi');
 const { generateExportCSV } = require('../utils/csvExporters');
 const { resolveCardPrice } = require('../utils/priceHelpers');
-const { isBinderType } = require('../utils/compartmentSort');
+const { isBinderType, rebalanceCompartment, applyEvictionAndTask } = require('../utils/compartmentSort');
+const { defaultCompartmentPlan, placeCopies } = require('../utils/collectionHelpers');
 const cardApi = require('../utils/cardApi');
 const games = require('../utils/games');
 const pokemonProvider = require('../utils/pokemonProvider');
@@ -124,8 +125,19 @@ async function sendExport(req, res, entryIds = null) {
         cc.price_1st_edition,
         l.name as location_name,
         l.type as location_type,
+        l.game as location_game,
+        l.sort_order as location_sort_order,
+        l.foil_sorting as location_foil_sorting,
+        l.rule_type as location_rule_type,
+        l.rule_config as location_rule_config,
+        l.allow_stacking as location_allow_stacking,
+        l.stack_mix_finishes as location_stack_mix_finishes,
+        l.stack_limit as location_stack_limit,
+        l.fixed_slots as location_fixed_slots,
+        l.overflow_target as location_overflow_target,
         cp.idx as compartment_idx,
         cp.label as compartment_label,
+        cp.capacity as compartment_capacity,
         c.position
       FROM collection c
       ${entryIds ? 'JOIN json_each(?) sel ON sel.value = c.id' : ''}
@@ -136,6 +148,7 @@ async function sendExport(req, res, entryIds = null) {
       ${entryIds ? 'ORDER BY sel.key' : ''}
     `;
     const raw = await db.all(query, entryIds ? [JSON.stringify(entryIds), req.user.id] : [req.user.id]);
+    const isJson = format.toLowerCase() === 'json';
     // market_price used to be cc.price_trend flat, which exported the wrong number
     // for every foil, every 1st Edition and every slab — the same three cases
     // resolveCardPrice exists to get right. An export that disagrees with the
@@ -143,7 +156,13 @@ async function sendExport(req, res, entryIds = null) {
     // price_trend is destructured OUT along with the per-printing columns: the CSV
     // strategies read `item.price_trend || item.market_price`, so leaving it in
     // would win over the resolved number and export the raw price anyway.
-    const rows = raw.map(({ price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition, ...keep }) => ({
+    const rows = raw.map(({
+      price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition,
+      location_game, location_sort_order, location_foil_sorting, location_rule_type, location_rule_config,
+      location_allow_stacking, location_stack_mix_finishes, location_stack_limit, location_fixed_slots,
+      location_overflow_target, compartment_capacity,
+      ...keep
+    }) => ({
       ...keep,
       market_price: resolveCardPrice({ price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition, ...keep }),
       // The two sub-location columns the exporters read. They used to be selected
@@ -155,9 +174,25 @@ async function sendExport(req, res, entryIds = null) {
         ? ''
         : (keep.compartment_label || `${isBinderType(keep.location_type) ? 'Page' : 'Row'} ${keep.compartment_idx}`),
       sub_location_2: keep.position >= 1000 ? String(Math.floor(keep.position / 1000)) : '',
+      ...(isJson && keep.location_name ? {
+        location_config: {
+          type: keep.location_type || 'Binder',
+          game: location_game || 'all',
+          sort_order: location_sort_order || 'custom',
+          foil_sorting: location_foil_sorting || 'together',
+          rule_type: location_rule_type || 'none',
+          rule_config: location_rule_config || null,
+          allow_stacking: location_allow_stacking ? 1 : 0,
+          stack_mix_finishes: location_stack_mix_finishes ? 1 : 0,
+          stack_limit: location_stack_limit || null,
+          fixed_slots: location_fixed_slots || null,
+          overflow_target: location_overflow_target || 'unsorted',
+          compartment_capacity: compartment_capacity || null,
+        }
+      } : {}),
     }));
 
-    if (format.toLowerCase() === 'json') {
+    if (isJson) {
       res.setHeader('Content-Type', 'application/json');
       res.setHeader('Content-Disposition', `attachment; filename=pokedexrr_collection_${targetFormat}.json`);
       return res.json(rows);
@@ -189,9 +224,169 @@ router.post('/export', (req, res) => {
   return sendExport(req, res, ids);
 });
 
+function cleanLocationName(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (!s || /^(unassigned|unsorted|none)$/i.test(s)) return null;
+  return s;
+}
+
+function parseCsvRowsToItems(data, format) {
+  let lines = [];
+  if (typeof data === 'string') {
+    lines = data.replace(/^\uFEFF/, '').split('\n').map(l => l.trim()).filter(Boolean);
+  }
+  // Excel's delimiter hint ("sep=,"), which Dragon Shield writes above its
+  // header row. Read as the header, it left every column unnamed.
+  const sep = (lines[0] || '').match(/^"?sep=(.)"?$/i);
+  if (sep) lines.shift();
+  const delimiter = sep ? sep[1] : ',';
+  if (lines.length <= 1) {
+    return { error: 'CSV file is empty or missing headers', code: 'csv_no_headers' };
+  }
+
+  const parseCSVLine = (line) => {
+    const result = [];
+    let current = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') {
+        inQuotes = !inQuotes;
+      } else if (char === delimiter && !inQuotes) {
+        result.push(current.trim());
+        current = '';
+      } else {
+        current += char;
+      }
+    }
+    result.push(current.trim());
+    return result;
+  };
+
+  const headers = parseCSVLine(lines[0]).map(h => h.replace(/^"|"$/g, ''));
+  const parsedRows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const values = parseCSVLine(lines[i]).map(v => v.replace(/^"|"$/g, ''));
+    if (values.length < headers.length) continue;
+    const rowObj = {};
+    headers.forEach((h, idx) => { rowObj[h] = values[idx]; });
+    parsedRows.push(rowObj);
+  }
+  return { items: parseThirdPartyCSV(parsedRows, format) };
+}
+
+// Pre-scan a Bindarr CSV or JSON export for container names before importing, so
+// the UI can ask whether to match existing containers, create missing ones, or
+// send everything to Unsorted. Never hits external card providers.
+router.post('/import/preview-containers', importLimiter, async (req, res) => {
+  const { format = 'internal', data } = req.body || {};
+  if (!data || typeof format !== 'string') {
+    return res.json({ containers: [], unsorted_copies: 0, locations: [] });
+  }
+  const formatKey = format.toLowerCase();
+  if (formatKey === 'manabox') {
+    return res.json({ containers: [], unsorted_copies: 0, locations: [] });
+  }
+
+  try {
+    let rawItems = [];
+    if (formatKey === 'json') {
+      try {
+        rawItems = typeof data === 'string' ? JSON.parse(data) : data;
+      } catch {
+        return res.json({ containers: [], unsorted_copies: 0, locations: [] });
+      }
+    } else {
+      const parsed = parseCsvRowsToItems(data, format);
+      if (parsed.error) return res.json({ containers: [], unsorted_copies: 0, locations: [] });
+      rawItems = parsed.items;
+    }
+
+    if (!Array.isArray(rawItems)) {
+      return res.json({ containers: [], unsorted_copies: 0, locations: [] });
+    }
+
+    const userLocations = await db.all(
+      `SELECT id, name, type, game, sort_order, rule_type, rule_config, allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, overflow_target
+       FROM locations WHERE user_id = ? ORDER BY name ASC`,
+      [req.user.id]
+    );
+    const byNameLower = new Map(userLocations.map(l => [String(l.name || '').trim().toLowerCase(), l]));
+
+    const grouped = new Map();
+    let unsortedCopies = 0;
+    for (const item of rawItems) {
+      if (!item || typeof item !== 'object' || isWishlistRow(item)) continue;
+      const copies = clampImportQuantity(item.quantity).copies;
+      if (!(copies >= 1)) continue;
+      const locName = cleanLocationName(item.location_name);
+      if (!locName) {
+        unsortedCopies += copies;
+        continue;
+      }
+      const key = locName.toLowerCase();
+      const itemGame = cardApi.gameOf(item.card_id || item.id, item.game);
+      let entry = grouped.get(key);
+      if (!entry) {
+        entry = {
+          name: locName,
+          copies: 0,
+          games: new Set(),
+          location_type: item.location_type || (item.location_config && item.location_config.type) || null,
+          has_config: !!(item.location_config && typeof item.location_config === 'object'),
+          config: item.location_config && typeof item.location_config === 'object' ? item.location_config : null,
+        };
+        grouped.set(key, entry);
+      }
+      entry.copies += copies;
+      if (itemGame) entry.games.add(itemGame);
+      if (!entry.has_config && item.location_config && typeof item.location_config === 'object') {
+        entry.has_config = true;
+        entry.config = item.location_config;
+      }
+    }
+
+    const containers = Array.from(grouped.values()).map(entry => {
+      const existing = byNameLower.get(entry.name.toLowerCase()) || null;
+      const inferredGame = entry.config?.game
+        || (entry.games.size === 1 ? [...entry.games][0] : 'all');
+      const existingHasRules = !!(existing && (
+        (existing.rule_type && existing.rule_type !== 'none')
+        || (existing.rule_config && existing.rule_config !== '[]' && existing.rule_config !== '{}')
+        || existing.fixed_slots
+        || existing.allow_stacking
+      ));
+      return {
+        name: entry.name,
+        copies: entry.copies,
+        inferred_game: inferredGame,
+        location_type: entry.location_type || 'Binder',
+        has_config: entry.has_config,
+        existing: existing ? {
+          id: existing.id,
+          name: existing.name,
+          type: existing.type,
+          game: existing.game || 'all',
+          has_rules: existingHasRules,
+        } : null,
+      };
+    });
+
+    return res.json({
+      containers,
+      unsorted_copies: unsortedCopies,
+      locations: userLocations.map(l => ({ id: l.id, name: l.name, type: l.type, game: l.game || 'all' })),
+    });
+  } catch (error) {
+    console.error('Import container preview failed:', error);
+    return res.json({ containers: [], unsorted_copies: 0, locations: [] });
+  }
+});
+
 // Import endpoint
 router.post('/import', importLimiter, async (req, res) => {
-  const { format = 'internal', data } = req.body;
+  const { format = 'internal', data, location_plan: locationPlan = null } = req.body;
   if (!data) {
     return res.status(400).json({ error: 'No data provided', code: 'import_empty' });
   }
@@ -230,53 +425,11 @@ router.post('/import', importLimiter, async (req, res) => {
         return res.status(400).json({ error: 'No ManaBox cards matched Scryfall', code: 'manabox_no_match' });
       }
     } else {
-      let lines = [];
-      if (typeof data === 'string') {
-        lines = data.replace(/^\uFEFF/, '').split('\n').map(l => l.trim()).filter(Boolean);
+      const parsed = parseCsvRowsToItems(data, format);
+      if (parsed.error) {
+        return res.status(400).json({ error: parsed.error, code: parsed.code });
       }
-      // Excel's delimiter hint ("sep=,"), which Dragon Shield writes above its
-      // header row. Read as the header, it left every column unnamed.
-      const sep = (lines[0] || '').match(/^"?sep=(.)"?$/i);
-      if (sep) lines.shift();
-      const delimiter = sep ? sep[1] : ',';
-      if (lines.length <= 1) {
-        return res.status(400).json({ error: 'CSV file is empty or missing headers', code: 'csv_no_headers' });
-      }
-
-      const parseCSVLine = (line) => {
-        const result = [];
-        let current = '';
-        let inQuotes = false;
-        for (let i = 0; i < line.length; i++) {
-          const char = line[i];
-          if (char === '"') {
-            inQuotes = !inQuotes;
-          } else if (char === delimiter && !inQuotes) {
-            result.push(current.trim());
-            current = '';
-          } else {
-            current += char;
-          }
-        }
-        result.push(current.trim());
-        return result;
-      };
-
-      const headers = parseCSVLine(lines[0]).map(h => h.replace(/^"|"$/g, ''));
-      const parsedRows = [];
-
-      for (let i = 1; i < lines.length; i++) {
-        const values = parseCSVLine(lines[i]).map(v => v.replace(/^"|"$/g, ''));
-        if (values.length < headers.length) continue;
-
-        const rowObj = {};
-        headers.forEach((h, idx) => {
-          rowObj[h] = values[idx];
-        });
-        parsedRows.push(rowObj);
-      }
-
-      rawItems = parseThirdPartyCSV(parsedRows, format);
+      rawItems = parsed.items;
     }
 
     if (!Array.isArray(rawItems) || !rawItems.every(item => item && typeof item === 'object' && !Array.isArray(item))) {
@@ -392,10 +545,22 @@ router.post('/import', importLimiter, async (req, res) => {
     let clampedRows = 0;
     let undatedRows = 0;
     let wishlisted = 0;
+    let filedCount = 0;
+    let unplacedCount = 0;
+    let ruleRejectedCount = 0;
+    let createdContainers = 0;
     // A wishlist row (an older Bindarr file's wanted card) goes on the default
     // Wishlist, its quantity the copies wanted, rather than becoming copies.
     const wanted = toImport.filter(({ item }) => isWishlistRow(item));
     const owned = toImport.filter(({ item }) => !isWishlistRow(item));
+
+    const useLocationPlan = locationPlan && locationPlan.mode === 'map' && locationPlan.mapping && typeof locationPlan.mapping === 'object';
+    const planMapping = new Map();
+    if (useLocationPlan) {
+      for (const [key, val] of Object.entries(locationPlan.mapping)) {
+        if (val && typeof val === 'object') planMapping.set(String(key).trim().toLowerCase(), val);
+      }
+    }
 
     await db.withTransaction(async () => {
       if (wanted.length) {
@@ -406,6 +571,89 @@ router.post('/import', importLimiter, async (req, res) => {
         })));
         wishlisted = result.added + result.merged;
       }
+
+      // Resolve or create target containers up front when location_plan is active.
+      const resolvedTargets = new Map(); // lowerSourceName -> locationId
+      if (useLocationPlan && planMapping.size > 0) {
+        const existingLocs = await db.all(`SELECT id, name FROM locations WHERE user_id = ?`, [req.user.id]);
+        const existingById = new Map(existingLocs.map(l => [Number(l.id), l]));
+        const existingByLower = new Map(existingLocs.map(l => [String(l.name || '').trim().toLowerCase(), l]));
+
+        // Gather metadata from owned rows for any container that may be created.
+        const sourceMeta = new Map();
+        for (const { item, cardId } of owned) {
+          const locName = cleanLocationName(item.location_name);
+          if (!locName) continue;
+          const key = locName.toLowerCase();
+          if (!sourceMeta.has(key)) {
+            sourceMeta.set(key, {
+              name: locName,
+              type: item.location_type || (item.location_config && item.location_config.type) || 'Binder',
+              config: item.location_config && typeof item.location_config === 'object' ? item.location_config : null,
+              games: new Set(),
+            });
+          }
+          const g = gameOfCard.get(cardId);
+          if (g) sourceMeta.get(key).games.add(g);
+        }
+
+        for (const [lowerKey, directive] of planMapping.entries()) {
+          if (directive.action === 'existing') {
+            const targetId = Number(directive.location_id);
+            if (existingById.has(targetId)) {
+              resolvedTargets.set(lowerKey, targetId);
+            }
+          } else if (directive.action === 'create') {
+            const existing = existingByLower.get(lowerKey);
+            if (existing) {
+              resolvedTargets.set(lowerKey, existing.id);
+              continue;
+            }
+            const meta = sourceMeta.get(lowerKey);
+            if (!meta) continue;
+            const cfg = directive.copy_rules !== false && meta.config ? meta.config : null;
+            const locType = (cfg && cfg.type) || meta.type || 'Binder';
+            const locGame = (cfg && cfg.game) || (meta.games.size === 1 ? [...meta.games][0] : 'all');
+            const created = await db.run(
+              `INSERT INTO locations (
+                 name, type, game, sort_order, foil_sorting, rule_type, rule_config,
+                 allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, overflow_target, user_id
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                meta.name,
+                locType,
+                locGame,
+                (cfg && cfg.sort_order) || 'custom',
+                (cfg && cfg.foil_sorting) || 'together',
+                (cfg && cfg.rule_type) || 'none',
+                (cfg && cfg.rule_config) || null,
+                cfg && cfg.allow_stacking ? 1 : 0,
+                cfg && cfg.stack_mix_finishes ? 1 : 0,
+                (cfg && cfg.stack_limit) || null,
+                (cfg && cfg.fixed_slots) || null,
+                (cfg && cfg.overflow_target) || 'unsorted',
+                req.user.id,
+              ]
+            );
+            const newLocId = created.lastID;
+            const plan = defaultCompartmentPlan(locType);
+            const cap = (cfg && Number(cfg.compartment_capacity) > 0) ? Number(cfg.compartment_capacity) : plan.capacity;
+            for (let idx = 1; idx <= plan.count; idx++) {
+              await db.run(
+                `INSERT INTO compartments (location_id, idx, capacity) VALUES (?, ?, ?)`,
+                [newLocId, idx, cap]
+              );
+            }
+            existingById.set(newLocId, { id: newLocId, name: meta.name });
+            existingByLower.set(lowerKey, { id: newLocId, name: meta.name });
+            resolvedTargets.set(lowerKey, newLocId);
+            createdContainers++;
+          }
+        }
+      }
+
+      const copiesByTarget = new Map(); // locationId -> [{ entry_id, card_id, printing, language, added_at }]
+
       for (const { item, cardId } of owned) {
         // A copy is a row, never a quantity on one row: a stacked row cannot be
         // filed into separate slots or lent to a deck one copy at a time (#64).
@@ -420,8 +668,11 @@ router.post('/import', importLimiter, async (req, res) => {
         const added = item.added_at == null || item.added_at === '' ? null : readAddedAt(String(item.added_at));
         if (added && added.error) undatedRows++;
         const addedAt = added && !added.error ? added.value : null;
+        const locName = cleanLocationName(item.location_name);
+        const targetLocationId = locName ? resolvedTargets.get(locName.toLowerCase()) || null : null;
+
         for (let i = 0; i < copies; i++) {
-          await db.run(
+          const inserted = await db.run(
             `INSERT INTO collection
              (card_id, user_id, quantity, condition, printing, language, purchase_price, game, added_at)
              VALUES (?, ?, 1, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))`,
@@ -437,6 +688,47 @@ router.post('/import', importLimiter, async (req, res) => {
             ]
           );
           importedCount++;
+          if (targetLocationId) {
+            if (!copiesByTarget.has(targetLocationId)) copiesByTarget.set(targetLocationId, []);
+            copiesByTarget.get(targetLocationId).push({
+              entry_id: inserted.lastID,
+              card_id: cardId,
+              printing: item.printing || 'Normal',
+              language: item.language || 'English',
+              added_at: addedAt || undefined,
+            });
+          }
+        }
+      }
+
+      // File imported copies into their resolved containers using full container rules.
+      for (const [targetLocationId, copyList] of copiesByTarget.entries()) {
+        const { placements, plan } = await placeCopies({
+          locationId: targetLocationId,
+          userId: req.user.id,
+          copies: copyList,
+        });
+        for (let i = 0; i < copyList.length; i++) {
+          const p = placements[i];
+          if (p && p.compartment_id != null) {
+            await db.run(
+              `UPDATE collection SET location_id = ?, compartment_id = ?, position = ? WHERE id = ? AND user_id = ?`,
+              [p.location_id ?? targetLocationId, p.compartment_id, p.position, copyList[i].entry_id, req.user.id]
+            );
+            if (p.evictedPlacement) {
+              await applyEvictionAndTask(db, req.user.id, p.evictedPlacement);
+            }
+            filedCount++;
+          } else if (p && p.rejected) {
+            ruleRejectedCount++;
+          } else {
+            unplacedCount++;
+          }
+        }
+        if (plan) {
+          for (const compId of plan.touched()) {
+            await rebalanceCompartment(db, compId);
+          }
         }
       }
     });
@@ -459,7 +751,25 @@ router.post('/import', importLimiter, async (req, res) => {
     const onWishlist = wishlisted
       ? ` ${wishlisted} wishlist card${wishlisted === 1 ? '' : 's'} went on your Wishlist.`
       : '';
-    return res.json({ success: true, count: importedCount, wishlisted, clamped: clampedRows, undated: undatedRows, unresolved, message: `Successfully imported ${importedCount} items.${onWishlist}${unmatched}${empty}${adjusted}${undated}${skipped}` });
+    const containerParts = [];
+    if (createdContainers) containerParts.push(`created ${createdContainers} container${createdContainers === 1 ? '' : 's'}`);
+    if (filedCount) containerParts.push(`filed ${filedCount} into containers`);
+    if (ruleRejectedCount) containerParts.push(`${ruleRejectedCount} stayed in Unsorted (did not match container rules)`);
+    if (unplacedCount) containerParts.push(`${unplacedCount} stayed in Unsorted (container/pocket full)`);
+    const containerNote = containerParts.length ? ` (${containerParts.join('; ')}).` : '';
+    return res.json({
+      success: true,
+      count: importedCount,
+      filed: filedCount,
+      unplaced: unplacedCount,
+      rule_rejected: ruleRejectedCount,
+      created_containers: createdContainers,
+      wishlisted,
+      clamped: clampedRows,
+      undated: undatedRows,
+      unresolved,
+      message: `Successfully imported ${importedCount} items.${containerNote}${onWishlist}${unmatched}${empty}${adjusted}${undated}${skipped}`,
+    });
   } catch (error) {
     console.error('Import failed:', error);
     return res.status(500).json({ error: 'Import failed', code: 'import_failed' });

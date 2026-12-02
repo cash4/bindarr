@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useDroppable, useDraggable } from '@dnd-kit/core';
-import { Lock, Edit3 } from 'lucide-react';
+import { Lock, Edit3, Layers } from 'lucide-react';
+import SlotExplodeModal from './storage/SlotExplodeModal';
 import { getPrintingBadgeStyle, getPrintingBadgeLabel, getFoilOverlayClass } from '../utils/cardPrinting';
 import { getCardRarityBorder, getRarityBadgeLabel, getRarityBadgeStyle } from '../utils/cardRarity';
 import { priceText } from '../utils/formatPrice';
@@ -91,7 +92,7 @@ function PrintingBadge({ printing }) {
 
 // Detail banner for the currently focused card. Shared by the box coverflow and
 // the binder grid so both surfaces describe a selection the same way.
-export function FocusedCardInfo({ card, slotNumber, moveSelect = null }) {
+export function FocusedCardInfo({ card, slotNumber, moveSelect = null, onExplode = null, stackCount = 0 }) {
   const { t } = useT();
   const { show } = useFx();
   if (!card) return null;
@@ -111,7 +112,21 @@ export function FocusedCardInfo({ card, slotNumber, moveSelect = null }) {
               {isEmpty ? t('compartment.emptySlotHint') : isDivider ? t('compartment.dividerHint') : isGhost ? t('compartment.ghostHint') : `${card.set_name || ''} ${card.number ? `• #${card.number}` : ''}`}
             </div>
           </div>
-          {moveSelect}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
+            {onExplode && stackCount > 1 && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={onExplode}
+                title={`Explode stack (${stackCount} cards)`}
+                style={{ fontSize: '0.68rem', padding: '0.2rem 0.5rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', flexShrink: 0 }}
+              >
+                <Layers size={12} />
+                Explode (&times;{stackCount})
+              </button>
+            )}
+            {moveSelect}
+          </div>
         </div>
 
         {!isEmpty && !isDivider && !isGhost && (
@@ -290,6 +305,13 @@ export default function CompartmentView({
     : 0;
     
   const [coverflowActiveIndex, setCoverflowActiveIndex] = useState(0);
+  const [explodedStack, setExplodedStack] = useState(null);
+  const openExplode = (card, slotPos) => {
+    const members = Array.isArray(card?.members) && card.members.length > 0 ? card.members : [card];
+    const pageName = compartment?.display_label || (compartment?.idx ? `${isBinderType(locationType) ? 'Page' : 'Row'} ${compartment.idx}` : '');
+    const slotLabel = [pageName, slotPos ? `Slot ${slotPos}` : ''].filter(Boolean).join(' · ');
+    setExplodedStack({ card, slotLabel, members });
+  };
   const lastTargetActiveRef = useRef(null);
   const totalCardsRef = useRef(0);
 
@@ -660,10 +682,17 @@ export default function CompartmentView({
                   <CardImage card={card} alt={displayName(card)} title={displayName(card)} loading="lazy" decoding="async" />
                   {getFoilOverlayClass(card.printing) && <div className={getFoilOverlayClass(card.printing)} style={{ borderRadius: '4px' }} />}
                   <PrintingBadge printing={card.printing} />
-                  {allowStacking && card.quantity > 1 && (
-                    <span title={t('compartment.stackedHere', { count: card.quantity })} style={{ position: 'absolute', bottom: '3px', left: '3px', zIndex: 24, fontSize: '0.6rem', fontWeight: 900, padding: '1px 4px', borderRadius: '4px', background: 'rgba(0,0,0,0.75)', border: '1px solid var(--border-glass-hover)', color: 'var(--text-strong)' }}>
+                  {(allowStacking || (card.members && card.members.length > 1)) && card.quantity > 1 && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => { e.stopPropagation(); openExplode(card, pos); }}
+                      title={`Explode stack (${card.quantity} cards in this slot)`}
+                      style={{ position: 'absolute', bottom: '3px', left: '3px', zIndex: 24, fontSize: '0.6rem', fontWeight: 900, padding: '2px 5px', borderRadius: '4px', background: 'rgba(0,0,0,0.85)', border: '1px solid var(--accent-yellow)', color: 'var(--text-strong)', display: 'inline-flex', alignItems: 'center', gap: '2px', cursor: 'pointer' }}
+                    >
+                      <Layers size={9} style={{ color: 'var(--accent-yellow)' }} />
                       &times;{card.quantity}
-                    </span>
+                    </button>
                   )}
                   {(pullMode ? pulledSet.has(card.entry_id) : card.checked_out_qty > 0) && (
                     <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.62)', borderRadius: '4px', zIndex: 22, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
@@ -718,7 +747,10 @@ export default function CompartmentView({
           if (hideFocusedCardInfo) return null;
           const activeCard = cards.find(c => c.entry_id === currentActiveId);
           if (!activeCard) return null;
-          const slotNumber = pockets.findIndex(p => p && p.entry_id === currentActiveId) + 1;
+          const activePocketIdx = pockets.findIndex(p => p && (p.entry_id === currentActiveId || (p.member_ids && p.member_ids.includes(currentActiveId))));
+          const activePocket = activePocketIdx >= 0 ? pockets[activePocketIdx] : null;
+          const slotNumber = activePocketIdx >= 0 ? activePocketIdx + 1 : 1;
+          const stackCount = activePocket?.members?.length || activePocket?.quantity || activeCard.quantity || 1;
           const moveSelect = sortOrder === 'custom' && moveTargets.length > 1 && onMoveCard ? (
             <select
               className="select-control"
@@ -732,8 +764,23 @@ export default function CompartmentView({
               ))}
             </select>
           ) : null;
-          return <FocusedCardInfo card={activeCard} slotNumber={slotNumber} moveSelect={moveSelect} />;
+          return (
+            <FocusedCardInfo
+              card={activeCard}
+              slotNumber={slotNumber}
+              moveSelect={moveSelect}
+              stackCount={stackCount}
+              onExplode={stackCount > 1 && activePocket ? () => openExplode(activePocket, slotNumber) : null}
+            />
+          );
         })()}
+        {explodedStack && (
+          <SlotExplodeModal
+            stack={explodedStack}
+            onClose={() => setExplodedStack(null)}
+            onInspect={onCardClick}
+          />
+        )}
       </div>
     );
   } else {
@@ -1018,6 +1065,17 @@ export default function CompartmentView({
                     {absOffset <= IMG_WINDOW && <CardImage card={card} decoding="async" />}
                     {getFoilOverlayClass(card.printing) && <div className={getFoilOverlayClass(card.printing)} style={{ borderRadius: '4.5px' }} />}
                     <PrintingBadge printing={card.printing} />
+                    {(card.members?.length > 1 || card.quantity > 1) && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); openExplode(card, card.__slotNumber || pos); }}
+                        title={`Explode stack (${card.members?.length || card.quantity} cards in this slot)`}
+                        style={{ position: 'absolute', bottom: '6px', left: '6px', zIndex: 24, fontSize: '0.68rem', fontWeight: 900, padding: '2px 6px', borderRadius: '4px', background: 'rgba(0,0,0,0.85)', border: '1px solid var(--accent-yellow)', color: 'var(--text-strong)', display: 'inline-flex', alignItems: 'center', gap: '3px', cursor: 'pointer' }}
+                      >
+                        <Layers size={11} style={{ color: 'var(--accent-yellow)' }} />
+                        &times;{card.members?.length || card.quantity}
+                      </button>
+                    )}
                     {(pullMode ? pulledSet.has(card.entry_id) : card.checked_out_qty > 0) && (
                       <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.62)', borderRadius: '5px', zIndex: 22, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
                         <span style={{ fontSize: '0.7rem', fontWeight: 900, letterSpacing: '0.04em', color: 'var(--text-strong)', background: 'var(--accent-red)', padding: '3px 8px', borderRadius: '4px', transform: 'rotate(-8deg)', textTransform: 'uppercase' }}>
@@ -1068,9 +1126,28 @@ export default function CompartmentView({
             ) : null;
 
             // A divider names the slot its category starts at, same as its tab.
-            return <FocusedCardInfo card={activeCard} slotNumber={activeSlotItem?.__slotNumber || activeCardIndex + 1} moveSelect={moveSelect} />;
+            const boxStackCount = !activeCard.__ghost && !activeCard.__divider && !activeCard.__empty
+              ? (activeCard.members?.length || activeCard.quantity || 1)
+              : 0;
+            const boxSlotNum = activeSlotItem?.__slotNumber || activeCardIndex + 1;
+            return (
+              <FocusedCardInfo
+                card={activeCard}
+                slotNumber={boxSlotNum}
+                moveSelect={moveSelect}
+                stackCount={boxStackCount}
+                onExplode={boxStackCount > 1 ? () => openExplode(activeCard, boxSlotNum) : null}
+              />
+            );
           })()}
           </>
+        )}
+        {explodedStack && (
+          <SlotExplodeModal
+            stack={explodedStack}
+            onClose={() => setExplodedStack(null)}
+            onInspect={onCardClick}
+          />
         )}
       </div>
     );

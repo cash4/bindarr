@@ -8,7 +8,8 @@ import { useT } from '../utils/i18n';
 import { isDeviceMode } from '../apiBase';
 import { lazyWithReload } from '../utils/lazyWithReload';
 import { preconGames } from '../utils/games';
-import { importFormatFor, readFileText, importCardFile } from '../utils/collectionImport';
+import { importFormatFor, readFileText, previewImportContainers, importCardFile } from '../utils/collectionImport';
+import ImportContainersModal from './ImportContainersModal';
 
 // Device mode only, so a server-mode build never loads the download manager.
 const DeviceScanSetup = lazy(() => import('./DeviceScanSetup'));
@@ -23,6 +24,7 @@ const PreconImportModal = lazyWithReload(() => import('./PreconImportModal'));
 function ImportShortcuts({ showToast, onDataChanged }) {
   const { t } = useT();
   const [showPrecons, setShowPrecons] = useState(false);
+  const [pendingImport, setPendingImport] = useState(null);
   const showPrecon = preconGames().length > 0;
 
   const handleFile = async (e) => {
@@ -37,6 +39,11 @@ function ImportShortcuts({ showToast, onDataChanged }) {
       return;
     }
     const format = importFormatFor(file.name);
+    const preview = await previewImportContainers({ format, data });
+    if (preview.containers && preview.containers.length > 0) {
+      setPendingImport({ fileName: file.name, format, data, preview });
+      return;
+    }
     if (await importCardFile({ fileName: file.name, format, data, t, showToast }) && onDataChanged) onDataChanged();
   };
 
@@ -48,11 +55,19 @@ function ImportShortcuts({ showToast, onDataChanged }) {
           <PreconImportModal onClose={() => setShowPrecons(false)} showToast={showToast} onImported={onDataChanged} />
         </Suspense>
       )}
+      {pendingImport && (
+        <ImportContainersModal
+          pending={pendingImport}
+          onClose={() => setPendingImport(null)}
+          onComplete={onDataChanged}
+          showToast={showToast}
+        />
+      )}
       <span>{t('addCards.haveList')}</span>
       <label className="btn btn-secondary" style={linkStyle} title={t('addCards.importFileHint')}>
         <Upload size={14} />
         <span>{t('addCards.importFile')}</span>
-        <input type="file" accept=".csv,.txt" onChange={handleFile} style={{ display: 'none' }} />
+        <input type="file" accept=".csv,.json,.txt" onChange={handleFile} style={{ display: 'none' }} />
       </label>
       {showPrecon && (
         <button type="button" className="btn btn-secondary" style={linkStyle} title={t('precon.hint')} onClick={() => setShowPrecons(true)}>

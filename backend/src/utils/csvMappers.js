@@ -130,6 +130,8 @@ function mapRow(row, { defaultGame = 'pokemon', mtgFile = false } = {}) {
   const finish = col('printing', 'finish', 'foil', 'isfoil', 'premium');
   const graded = conditionFrom(col('condition'));
   const setCode = col('setcode', 'setid', 'editioncode', 'set', 'edition');
+  const rawLocation = col('locationcontainer', 'locationname', 'location', 'bindername', 'container');
+  const locationName = rawLocation && !/^(unassigned|unsorted|none)$/i.test(rawLocation) ? rawLocation : undefined;
   return {
     // TCGplayer's "Name" carries the variant ("Pikachu ex - 063/198"); its
     // "Simple Name" is the card's.
@@ -151,6 +153,9 @@ function mapRow(row, { defaultGame = 'pokemon', mtgFile = false } = {}) {
     // column's own form). The import keeps it when it reads as a date and stamps
     // the copy with the import's time otherwise (routes/importExport.js).
     added_at: col('addedat', 'dateadded', 'added'),
+    // Container name from Bindarr ("Location Container") or third-party exports
+    // ("Binder Name" / "Location"). Used by container-aware import when opted in.
+    location_name: locationName,
   };
 }
 

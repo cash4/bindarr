@@ -76,17 +76,19 @@ export function stackPocketCards(cards, { mixFinishes = false } = {}) {
       : `${card.card_id}|${card.printing || 'Normal'}|${card.language || 'English'}`;
     const held = stacks.get(key);
     if (!held) {
-      stacks.set(key, { ...card, quantity: card.quantity || 1, member_ids: [card.entry_id] });
+      stacks.set(key, { ...card, quantity: card.quantity || 1, member_ids: [card.entry_id], members: [card] });
       continue;
     }
     const nextQty = held.quantity + (card.quantity || 1);
     const nextMembers = [...held.member_ids, card.entry_id];
+    const nextMemberRows = [...held.members, card].sort((a, b) => finishRank(b.printing) - finishRank(a.printing));
     const bestPos = held.position > 0 ? held.position : (card.position > 0 ? card.position : 0);
     if (mixFinishes && finishRank(card.printing) > finishRank(held.printing)) {
-      stacks.set(key, { ...card, quantity: nextQty, member_ids: nextMembers, position: bestPos });
+      stacks.set(key, { ...card, quantity: nextQty, member_ids: nextMembers, members: nextMemberRows, position: bestPos });
     } else {
       held.quantity = nextQty;
       held.member_ids = nextMembers;
+      held.members = nextMemberRows;
       if (!(held.position > 0) && card.position > 0) held.position = card.position;
     }
   }

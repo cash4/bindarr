@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import CompartmentView, { FocusedCardInfo } from '../CompartmentView';
+import SlotExplodeModal from './SlotExplodeModal';
 import { binderSpread } from '../../utils/cardOptions';
 import { displayName } from '../../utils/languages';
+import { stackPocketCards } from '../../utils/stackTiles';
 import { useT } from '../../utils/i18n';
 
 // A binder's page layout: the page navigator above it (with the artwork
@@ -84,6 +87,7 @@ export default function BinderViewPanel({
   binderActiveEntryId, setBinderActiveEntryId, artByPage,
 }) {
   const { t } = useT();
+  const [explodedStack, setExplodedStack] = useState(null);
   if (compartments.length === 0) return null;
   const pageProps = (c, i) => ({
     compartment: c,
@@ -180,7 +184,20 @@ export default function BinderViewPanel({
         const activeCard = cardsInActiveLocation.find(c => c.entry_id === binderActiveEntryId);
         if (!activeCard) return null;
         const compCards = cardsByCompartment.get(activeCard.compartment_id) || [];
-        const slotNumber = compCards.findIndex(c => c.entry_id === binderActiveEntryId) + 1;
+        const stackedTiles = selectedLoc.allow_stacking
+          ? stackPocketCards(compCards, { mixFinishes: !!selectedLoc.stack_mix_finishes })
+          : compCards;
+        const activeTile = stackedTiles.find(c => c.entry_id === binderActiveEntryId || (c.member_ids && c.member_ids.includes(binderActiveEntryId)));
+        const slotNumber = activeTile && activeTile.position > 0
+          ? Math.floor(activeTile.position / 1000)
+          : (compCards.findIndex(c => c.entry_id === binderActiveEntryId) + 1);
+        const stackCount = activeTile?.members?.length || activeTile?.quantity || activeCard.quantity || 1;
+        const activeComp = compartments.find(c => c.id === activeCard.compartment_id);
+        const openExplode = stackCount > 1 && activeTile ? () => setExplodedStack({
+          card: activeTile,
+          slotLabel: [activeComp?.display_label || '', `Slot ${slotNumber}`].filter(Boolean).join(' · '),
+          members: activeTile.members && activeTile.members.length > 0 ? activeTile.members : [activeTile],
+        }) : null;
         
         const moveSelect = selectedLoc.sort_order === 'custom' && compartments.length > 1 ? (
           <select
@@ -197,8 +214,23 @@ export default function BinderViewPanel({
           </select>
         ) : null;
         
-        return <FocusedCardInfo card={activeCard} slotNumber={slotNumber} moveSelect={moveSelect} />;
+        return (
+          <FocusedCardInfo
+            card={activeTile || activeCard}
+            slotNumber={slotNumber}
+            moveSelect={moveSelect}
+            stackCount={stackCount}
+            onExplode={openExplode}
+          />
+        );
       })()}
+      {explodedStack && (
+        <SlotExplodeModal
+          stack={explodedStack}
+          onClose={() => setExplodedStack(null)}
+          onInspect={setInspectorCard}
+        />
+      )}
     </div>
   );
 }

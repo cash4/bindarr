@@ -8,7 +8,8 @@ import { CURRENCIES, getCurrency, setCurrency } from '../utils/formatPrice';
 import { LOCALES, localeName, useT } from '../utils/i18n';
 import { apiErrorText } from '../utils/apiError';
 import { backupForUpload } from '../utils/backupUpload';
-import { importFormatFor, readFileText, importCardFile } from '../utils/collectionImport';
+import { importFormatFor, readFileText, previewImportContainers, importCardFile } from '../utils/collectionImport';
+import ImportContainersModal from './ImportContainersModal';
 import { REPO_URL } from '../utils/repo';
 import { saveFile } from '../utils/saveFile';
 import NotificationSettings from './NotificationSettings';
@@ -152,6 +153,7 @@ function Settings({ user, onUpdateUser, showToast, onLeaveDevice, onDataChanged 
 
   const [versionInfo, setVersionInfo] = useState(null);
   const [showPrecons, setShowPrecons] = useState(false);
+  const [pendingImport, setPendingImport] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [backendReachable, setBackendReachable] = useState(true);
 
@@ -308,6 +310,11 @@ function Settings({ user, onUpdateUser, showToast, onLeaveDevice, onDataChanged 
         await restoreBackup(parsed, file.name);
         return;
       }
+    }
+    const preview = await previewImportContainers({ format, data: fileData });
+    if (preview.containers && preview.containers.length > 0) {
+      setPendingImport({ fileName: file.name, format, data: fileData, preview });
+      return;
     }
     if (await importCardFile({ fileName: file.name, format, data: fileData, t, showToast })) dataChanged();
   };
@@ -1396,6 +1403,14 @@ function Settings({ user, onUpdateUser, showToast, onLeaveDevice, onDataChanged 
           </div>
         </div>
       </div>
+      {pendingImport && (
+        <ImportContainersModal
+          pending={pendingImport}
+          onClose={() => setPendingImport(null)}
+          onComplete={dataChanged}
+          showToast={showToast}
+        />
+      )}
     </div>
   );
 }

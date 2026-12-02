@@ -24,13 +24,29 @@ export function readFileText(file) {
   });
 }
 
+// Pre-scan a CSV or JSON file for Bindarr container names before importing.
+// Returns { containers, unsorted_copies, locations }; failures fall back to an
+// empty list so a regular import is never blocked.
+export async function previewImportContainers({ format, data }) {
+  if (format === 'manabox') return { containers: [], unsorted_copies: 0, locations: [] };
+  try {
+    const { data: result } = await sendJson('/api/import/preview-containers', 'POST', { format, data });
+    return result && Array.isArray(result.containers)
+      ? result
+      : { containers: [], unsorted_copies: 0, locations: [] };
+  } catch {
+    return { containers: [], unsorted_copies: 0, locations: [] };
+  }
+}
+
 // Asks first (the merge cannot be undone), then imports and reports the outcome
 // through the toast. Resolves true when cards were imported.
-export async function importCardFile({ fileName, format, data, t, showToast }) {
-  if (!window.confirm(t('settings.confirmImport', { file: fileName }))) return false;
+export async function importCardFile({ fileName, format, data, locationPlan = null, skipConfirm = false, t, showToast }) {
+  if (!skipConfirm && !window.confirm(t('settings.confirmImport', { file: fileName }))) return false;
   showToast(t('settings.importing'));
   try {
-    const { data: result } = await sendJson('/api/import', 'POST', { format, data });
+    const payload = locationPlan ? { format, data, location_plan: locationPlan } : { format, data };
+    const { data: result } = await sendJson('/api/import', 'POST', payload);
     showToast((result && result.message) || t('settings.importOk'));
     return true;
   } catch (err) {
