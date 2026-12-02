@@ -47,10 +47,11 @@ export function CapacitySyncModal({ capacityUpdatePending, setCapacityUpdatePend
 }
 
 export default function ContainerSettingsModal({
-  selectedLoc, isBinderType, setsList, filterFieldOptions, cards = null,
+  selectedLoc, locations = [], isBinderType, setsList, filterFieldOptions, cards = null,
   nameDraft, setNameDraft, countDraft, setCountDraft, capacityDraft, setCapacityDraft,
   columnsDraft, setColumnsDraft, stackingDraft, setStackingDraft,
   mixFinishesDraft, setMixFinishesDraft, stackLimitDraft, setStackLimitDraft,
+  overflowDraft, setOverflowDraft,
   fixedDraft, setFixedDraft,
   sortDraft, setSortDraft, filterDraft, setFilterDraft,
   setShowRulesModal, saveContainerSettings,
@@ -164,13 +165,33 @@ export default function ContainerSettingsModal({
                     style={{ padding: '0.32rem 0.5rem', fontSize: '0.82rem' }}
                   />
                   <span style={{ color: 'var(--text-muted)', fontSize: '0.67rem', lineHeight: 1.35 }}>
-                    Extras overflow to another container or Unsorted; better finishes upgrade a full pocket and add a swap task.
+                    Extras overflow to your overflow destination below; better finishes upgrade a full pocket and add a swap task.
                   </span>
                 </label>
               </div>
             )}
           </div>
         )}
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+          <span>When full / over pocket limit, send extras to</span>
+          <select
+            className="select-control"
+            value={overflowDraft || 'unsorted'}
+            onChange={(e) => setOverflowDraft(e.target.value)}
+            style={{ padding: '0.35rem 0.5rem', fontSize: '0.82rem' }}
+          >
+            <option value="unsorted">Unsorted (stay unassigned)</option>
+            <option value="any">Any other matching container</option>
+            {(locations || [])
+              .filter(l => l.id !== selectedLoc?.id)
+              .map(l => (
+                <option key={l.id} value={String(l.id)}>
+                  {l.name} ({l.type})
+                </option>
+              ))}
+          </select>
+        </label>
 
         {isBinderType && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>

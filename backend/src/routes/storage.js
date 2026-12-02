@@ -288,7 +288,7 @@ router.get('/locations/:id', async (req, res) => {
 
 router.put('/locations/:id', async (req, res) => {
   const { id } = req.params;
-  const { name, type, sort_order, foil_sorting, rule_type, rule_config, game, locked, allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, page_columns } = req.body;
+  const { name, type, sort_order, foil_sorting, rule_type, rule_config, game, locked, allow_stacking, stack_mix_finishes, stack_limit, overflow_target, fixed_slots, page_columns } = req.body;
   if (type !== undefined && !LOCATION_TYPES.includes(type)) {
     return res.status(400).json({ error: 'Invalid location type' });
   }
@@ -375,6 +375,13 @@ router.put('/locations/:id', async (req, res) => {
           ? null
           : Math.max(1, Math.min(99, parseInt(stack_limit, 10) || 1));
         await db.run(`UPDATE locations SET stack_limit = ? WHERE id = ? AND user_id = ?`, [parsedLimit, id, req.user.id]);
+      }
+      if (overflow_target !== undefined) {
+        const raw = String(overflow_target || 'unsorted').trim().toLowerCase();
+        const valid = raw === 'unsorted' || raw === 'any' || (/^\d+$/.test(raw) && Number(raw) !== Number(id));
+        if (valid) {
+          await db.run(`UPDATE locations SET overflow_target = ? WHERE id = ? AND user_id = ?`, [raw, id, req.user.id]);
+        }
       }
       // Its own statement: null is how the client turns it off, which COALESCE can't express.
       if (fixedSlotsJson !== undefined) {
@@ -895,10 +902,16 @@ router.post('/locations/:id/apply-all', async (req, res) => {
       // one filed between two cards shares a number with the next until its
       // compartment is renumbered (filing 200 cards left 200 pockets holding two).
       await rebalanceCompartments(db, plan.touched());
-      return placements.length;
+      const inTarget = placements.filter(p => Number(p.location_id) === Number(id)).length;
+      const overflowed = placements.length - inTarget;
+      return { filed: placements.length, inTarget, overflowed };
     });
 
-    res.json({ message: `Filed ${filed} of ${entry_ids.length} card(s).`, filed, total: entry_ids.length });
+    const stayed = entry_ids.length - filed.filed;
+    const parts = [`Filed ${filed.inTarget} card(s) into ${location.name}`];
+    if (filed.overflowed > 0) parts.push(`${filed.overflowed} overflowed to another container`);
+    if (stayed > 0) parts.push(`${stayed} stayed in Unsorted`);
+    res.json({ message: `${parts.join('; ')}.`, filed: filed.filed, inTarget: filed.inTarget, overflowed: filed.overflowed, stayed, total: entry_ids.length });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Failed to apply batch' });

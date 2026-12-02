@@ -80,6 +80,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
   const [stackingDraft, setStackingDraft] = useState(false);
   const [mixFinishesDraft, setMixFinishesDraft] = useState(false);
   const [stackLimitDraft, setStackLimitDraft] = useState('');
+  const [overflowDraft, setOverflowDraft] = useState('unsorted');
   // Real-life binder action checklist (pocket finish upgrades / playset trim moves).
   const [storageTasks, setStorageTasks] = useState([]);
   const loadStorageTasks = useCallback(() => {
@@ -1286,6 +1287,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
     setStackingDraft(!!selectedLoc.allow_stacking);
     setMixFinishesDraft(!!selectedLoc.stack_mix_finishes);
     setStackLimitDraft(selectedLoc.stack_limit != null && selectedLoc.stack_limit > 0 ? String(selectedLoc.stack_limit) : '');
+    setOverflowDraft(selectedLoc.overflow_target || 'unsorted');
     setColumnsDraft(selectedLoc.page_columns ? String(selectedLoc.page_columns) : '');
     let fixed = null;
     try { fixed = selectedLoc.fixed_slots ? JSON.parse(selectedLoc.fixed_slots) : null; } catch { /* ignore */ }
@@ -1321,6 +1323,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
       allow_stacking: stackingDraft,
       stack_mix_finishes: stackingDraft ? !!mixFinishesDraft : false,
       stack_limit: stackingDraft && stackLimitDraft !== '' ? Math.max(1, parseInt(stackLimitDraft, 10) || 1) : null,
+      overflow_target: overflowDraft || 'unsorted',
       fixed_slots: fixedSlots,
     };
     if (isBinderType) fields.page_columns = columnsDraft === '' ? null : parseInt(columnsDraft, 10);
@@ -1447,6 +1450,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
       {showRulesModal && selectedLoc && (
         <ContainerSettingsModal
           selectedLoc={selectedLoc}
+          locations={locations}
           isBinderType={isBinderType}
           setsList={setsList}
           filterFieldOptions={filterFieldOptions}
@@ -1465,6 +1469,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
           setMixFinishesDraft={setMixFinishesDraft}
           stackLimitDraft={stackLimitDraft}
           setStackLimitDraft={setStackLimitDraft}
+          overflowDraft={overflowDraft}
+          setOverflowDraft={setOverflowDraft}
           fixedDraft={fixedDraft}
           setFixedDraft={setFixedDraft}
           sortDraft={sortDraft}

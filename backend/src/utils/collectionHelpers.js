@@ -45,7 +45,7 @@ async function checkedOutAllocation(userId) {
 async function placeCopies({ locationId, userId, copies }) {
   const unplaced = () => ({ compartment_id: null, position: 0 });
   if (!locationId) return { placements: copies.map(unplaced), plan: null };
-  const location = await db.get(`SELECT id, name, type, sort_order, foil_sorting, rule_type, rule_config, game, allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, user_id FROM locations WHERE id = ? AND user_id = ?`, [locationId, userId]);
+  const location = await db.get(`SELECT id, name, type, sort_order, foil_sorting, rule_type, rule_config, game, allow_stacking, stack_mix_finishes, stack_limit, overflow_target, fixed_slots, user_id FROM locations WHERE id = ? AND user_id = ?`, [locationId, userId]);
   if (!location) return { placements: copies.map(unplaced), plan: null };
 
   const metadata = new Map();

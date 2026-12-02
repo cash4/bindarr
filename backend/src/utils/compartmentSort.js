@@ -831,7 +831,7 @@ function schemeLabel(sortOrder, card) {
   return scheme;
 }
 
-const OTHER_LOCATION_COLUMNS = 'id, name, type, sort_order, foil_sorting, rule_type, rule_config, game, allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, user_id';
+const OTHER_LOCATION_COLUMNS = 'id, name, type, sort_order, foil_sorting, rule_type, rule_config, game, allow_stacking, stack_mix_finishes, stack_limit, overflow_target, fixed_slots, user_id';
 
 // Several placements in a row, each against the ones before it, across every
 // container a copy can overflow into. Nothing is written: callers write what
@@ -905,7 +905,15 @@ class FilingPlan {
   }
 
   async recommendOverflow(sourceLocation, card, visited) {
-    for (const otherLoc of await this.otherLocations(sourceLocation)) {
+    const mode = String(sourceLocation.overflow_target || 'unsorted').trim().toLowerCase();
+    if (mode === 'unsorted') return null;
+
+    const candidates = await this.otherLocations(sourceLocation);
+    const list = mode === 'any'
+      ? candidates
+      : candidates.filter(l => String(l.id) === mode);
+
+    for (const otherLoc of list) {
       if (visited.has(otherLoc.id)) continue;
       const other = await this.container(otherLoc);
       if (!other.comps.some(c => c.capacity - c.units > 0) && !other.stacking) continue;

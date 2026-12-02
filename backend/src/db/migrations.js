@@ -1054,6 +1054,7 @@ async function initDb() {
   await addColumns('locations', {
     stack_mix_finishes: 'INTEGER DEFAULT 0',
     stack_limit: 'INTEGER DEFAULT NULL',
+    overflow_target: `TEXT DEFAULT 'unsorted'`,
   });
   await run(schema.storage_tasks);
 
