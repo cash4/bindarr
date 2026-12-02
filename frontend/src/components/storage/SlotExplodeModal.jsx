@@ -30,7 +30,12 @@ export default function SlotExplodeModal({ stack, onClose, onInspect }) {
     .join(' · ');
 
   return (
-    <Modal onClose={onClose} ariaLabel="Exploded slot view" maxWidth="720px">
+    <Modal
+      onClose={onClose}
+      label="Exploded slot view"
+      className="glass-panel"
+      style={{ width: '100%', maxWidth: '720px', maxHeight: '90vh', overflowY: 'auto', padding: '1.25rem', background: 'var(--bg-secondary, #0f172a)' }}
+    >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', flexWrap: 'wrap' }}>
           <div>

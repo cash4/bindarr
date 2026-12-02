@@ -64,7 +64,12 @@ export default function ImportContainersModal({ pending, onClose, onComplete, sh
   };
 
   return (
-    <Modal onClose={busy ? () => {} : onClose} ariaLabel="Import containers" maxWidth="640px">
+    <Modal
+      onClose={busy ? () => {} : onClose}
+      label="Import containers"
+      className="glass-panel"
+      style={{ width: '100%', maxWidth: '640px', maxHeight: '90vh', overflowY: 'auto', padding: '1.25rem', background: 'var(--bg-secondary, #0f172a)' }}
+    >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.75rem' }}>
           <div>
