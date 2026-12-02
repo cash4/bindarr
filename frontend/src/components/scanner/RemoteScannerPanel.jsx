@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Wifi, WifiOff, Pause, Play, RefreshCw, Check, X, ArrowLeftRight, Layers, Settings, Zap, ZapOff, ZoomIn, Volume2, VolumeX } from 'lucide-react';
+import { Camera, Wifi, WifiOff, Pause, Play, RefreshCw, Check, X, ArrowLeftRight, Layers, Settings, Zap, ZapOff, ZoomIn, Volume2, VolumeX, Trash2 } from 'lucide-react';
 import { connectScanRemote, sendRemoteCommand } from '../../utils/scanRemoteClient';
 import { openModals } from '../../utils/modalBehavior';
 import { SCAN_PROFILES, SCAN_MATCH_MIN_SCORE, SCAN_MATCH_MIN_INLIERS } from './scanConstants';
@@ -992,36 +992,73 @@ export default function RemoteScannerPanel({ onClose }) {
             {/* Recent Scans */}
             {Array.isArray(remoteState.recentScans) && remoteState.recentScans.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Recent Scans</div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Recent Scans</div>
+                  {remoteState.recentScans[0]?.entry_id && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => cmd('delete_recent', { latest: true })}
+                      title={`Delete last scanned card (${remoteState.recentScans[0].name})`}
+                      style={{ fontSize: '0.68rem', padding: '0.18rem 0.45rem', color: '#f87171', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                    >
+                      <Trash2 size={11} /> Delete Last
+                    </button>
+                  )}
+                </div>
                 <div style={{ display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '0.2rem' }}>
                   {remoteState.recentScans.slice(0, 6).map((s, idx) => (
-                    <button
-                      key={s.id || idx}
-                      type="button"
-                      onClick={() => setZoomedCard({ card: s })}
-                      title={`${s.name}${s.set_name ? ` — ${s.set_name}` : ''}${s.number ? ` #${s.number}` : ''} (click to view larger)`}
-                      style={{
-                        flex: '0 0 78px', width: '78px', minWidth: '78px', maxWidth: '78px',
-                        background: 'none', border: 'none', padding: 0, cursor: 'zoom-in',
-                        textAlign: 'center', fontSize: '0.66rem', color: 'var(--text-secondary)',
-                      }}
+                    <div
+                      key={s.entry_id || s.id || idx}
+                      style={{ position: 'relative', flex: '0 0 78px', width: '78px', minWidth: '78px', maxWidth: '78px' }}
                     >
-                      {s.image_url && (
-                        <img
-                          src={s.image_url}
-                          alt={s.name}
-                          style={{ width: '78px', height: '109px', objectFit: 'cover', borderRadius: '5px', border: '1px solid var(--border-glass)', display: 'block' }}
-                        />
+                      {s.entry_id && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); cmd('delete_recent', { entry_id: s.entry_id }); }}
+                          title={`Delete ${s.name} from collection`}
+                          aria-label={`Delete ${s.name}`}
+                          style={{
+                            position: 'absolute', top: '3px', right: '3px', zIndex: 10,
+                            width: '20px', height: '20px', borderRadius: '50%', padding: 0,
+                            background: 'rgba(220, 38, 38, 0.92)', border: '1px solid rgba(255,255,255,0.45)',
+                            color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                            boxShadow: '0 2px 6px rgba(0,0,0,0.55)',
+                          }}
+                        >
+                          <Trash2 size={11} />
+                        </button>
                       )}
-                      <div style={{ width: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-strong)', fontWeight: 600, marginTop: '0.2rem' }}>{s.name}</div>
-                      <div
-                        style={{ fontSize: '0.7rem', fontWeight: 800, color: s.price_suspect ? 'var(--accent-yellow)' : (Number(s.price) >= 5 ? 'var(--type-grass)' : 'var(--accent-yellow)'), marginTop: '0.05rem' }}
-                        title={s.price_suspect ? `Questionable price: ${s.price_suspect_reason || 'low sample / asking prices only'}` : undefined}
+                      <button
+                        type="button"
+                        onClick={() => setZoomedCard({
+                          card: s,
+                          onDelete: s.entry_id ? () => cmd('delete_recent', { entry_id: s.entry_id }) : null,
+                        })}
+                        title={`${s.name}${s.set_name ? ` — ${s.set_name}` : ''}${s.number ? ` #${s.number}` : ''} (click to view larger)`}
+                        style={{
+                          width: '78px',
+                          background: 'none', border: 'none', padding: 0, cursor: 'zoom-in',
+                          textAlign: 'center', fontSize: '0.66rem', color: 'var(--text-secondary)',
+                        }}
                       >
-                        <Price value={s.price} currency={s.price_currency} />
-                        {s.price_suspect && <span style={{ marginLeft: '0.2rem' }}>⚠</span>}
-                      </div>
-                    </button>
+                        {s.image_url && (
+                          <img
+                            src={s.image_url}
+                            alt={s.name}
+                            style={{ width: '78px', height: '109px', objectFit: 'cover', borderRadius: '5px', border: '1px solid var(--border-glass)', display: 'block' }}
+                          />
+                        )}
+                        <div style={{ width: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-strong)', fontWeight: 600, marginTop: '0.2rem' }}>{s.name}</div>
+                        <div
+                          style={{ fontSize: '0.7rem', fontWeight: 800, color: s.price_suspect ? 'var(--accent-yellow)' : (Number(s.price) >= 5 ? 'var(--type-grass)' : 'var(--accent-yellow)'), marginTop: '0.05rem' }}
+                          title={s.price_suspect ? `Questionable price: ${s.price_suspect_reason || 'low sample / asking prices only'}` : undefined}
+                        >
+                          <Price value={s.price} currency={s.price_currency} />
+                          {s.price_suspect && <span style={{ marginLeft: '0.2rem' }}>⚠</span>}
+                        </div>
+                      </button>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -1082,6 +1119,16 @@ export default function RemoteScannerPanel({ onClose }) {
                   onClick={() => { const fn = zoomedCard.onPick; setZoomedCard(null); fn(); }}
                 >
                   <Check size={14} /> {zoomedCard.pickLabel || 'Select'}
+                </button>
+              )}
+              {zoomedCard.onDelete && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}
+                  onClick={() => { const fn = zoomedCard.onDelete; setZoomedCard(null); fn(); }}
+                >
+                  <Trash2 size={14} /> Delete Scan
                 </button>
               )}
               <button type="button" className="btn btn-secondary" style={{ flex: 1 }} onClick={() => setZoomedCard(null)}>

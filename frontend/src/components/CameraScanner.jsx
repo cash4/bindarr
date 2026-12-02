@@ -1123,6 +1123,28 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
   }, [cameraActive, inspectorEntry]);
 
   const removeRecentTile = (entryId) => setRecentScans(prev => prev.filter(s => s.entry_id !== entryId));
+  const deleteRecentItem = async (item) => {
+    if (!item) return;
+    const ids = Array.isArray(item.member_ids) && item.member_ids.length
+      ? item.member_ids
+      : (item.entry_id ? [item.entry_id] : []);
+    if (!ids.length) return;
+    try {
+      const results = await Promise.all(
+        ids.map((id) => fetch(`/api/collection/${id}?trash=0`, { method: 'DELETE' }))
+      );
+      if (results.some((r) => !r.ok)) {
+        showToast('Failed to delete scan from collection');
+        return;
+      }
+      setRecentScans(prev => prev.filter(s => s.entry_id !== item.entry_id));
+      onAddSuccess();
+      const name = getCardDisplayName(item.name, item.language, item.printed_name);
+      showToast(`Deleted ${name} from collection`);
+    } catch {
+      showToast('Failed to delete scan from collection');
+    }
+  };
   // Tap: open the inspector, unless a long-press just armed selection or we're
   // already selecting (then toggle). Long-press + bulk actions come from the hook.
   const activateRecent = (item) => {
@@ -1158,10 +1180,12 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
       return handleManualSearch(e);
     },
     activateRecent,
+    deleteRecentItem,
   });
 
   const compactCard = (c) => (c ? {
     id: c.entry_id || c.id,
+    entry_id: c.entry_id || null,
     card_id: c.id,
     name: c.name,
     number: c.number,
@@ -1310,6 +1334,14 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
         case 'drawer_close':
           if (isDrawerOpen) closeDrawer();
           break;
+        case 'delete_recent': {
+          const targetId = cmd.payload?.entry_id;
+          const target = cmd.payload?.latest
+            ? recentScans[0]
+            : recentScans.find(s => Number(s.entry_id) === Number(targetId) || String(s.entry_id || s.id) === String(targetId));
+          if (target) deleteRecentItem(target);
+          break;
+        }
         case 'set_setting': {
           const { key, value } = cmd.payload || {};
           if (key === 'game' && typeof value === 'string') settings.setScanGame(value);
@@ -2069,6 +2101,7 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
       {recentScans.length > 0 && (
         <RecentScans
           recentSelect={recentSelect} setRecentScans={setRecentScans} recentScans={recentScans} activateRecent={stable.activateRecent}
+          onDeleteRecent={stable.deleteRecentItem}
           showToast={showToast}
         />
       )}

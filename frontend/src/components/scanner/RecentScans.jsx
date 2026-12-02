@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { Trash2 } from 'lucide-react';
 import { onActivateKey } from '../../utils/a11y';
 import { getCardDisplayName } from '../../utils/langHelper';
 import Price from '../Price';
@@ -8,7 +9,7 @@ import { useT } from '../../utils/i18n';
 // The strip of cards this session added, with long-press multi-select and
 // bulk actions. Moved out of CameraScanner unchanged and memoized.
 function RecentScans({
-  recentSelect, setRecentScans, recentScans, activateRecent, showToast,
+  recentSelect, setRecentScans, recentScans, activateRecent, onDeleteRecent, showToast,
 }) {
   const { t } = useT();
   return (
@@ -51,8 +52,26 @@ function RecentScans({
             onKeyDown={onActivateKey(() => activateRecent(item))}
             {...recentSelect.pressHandlers(item.entry_id)}
             title={t('scan.tapEditHoldSelect')}
-            style={{ flex: '0 0 auto', width: '76px', display: 'flex', flexDirection: 'column', gap: '0.25rem', cursor: 'pointer', userSelect: 'none', WebkitTouchCallout: 'none', opacity: recentSelect.selectMode && !selected ? 0.55 : 1 }}
+            style={{ position: 'relative', flex: '0 0 auto', width: '76px', display: 'flex', flexDirection: 'column', gap: '0.25rem', cursor: 'pointer', userSelect: 'none', WebkitTouchCallout: 'none', opacity: recentSelect.selectMode && !selected ? 0.55 : 1 }}
           >
+            {!recentSelect.selectMode && onDeleteRecent && item.entry_id && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); onDeleteRecent(item); }}
+                title="Delete bad scan from collection"
+                aria-label={`Delete ${getCardDisplayName(item.name, item.language, item.printed_name)}`}
+                style={{
+                  position: 'absolute', top: '3px', right: '3px', zIndex: 15,
+                  width: '20px', height: '20px', borderRadius: '50%', padding: 0,
+                  background: 'rgba(220, 38, 38, 0.92)', border: '1px solid rgba(255,255,255,0.45)',
+                  color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                  boxShadow: '0 2px 6px rgba(0,0,0,0.55)',
+                }}
+              >
+                <Trash2 size={11} />
+              </button>
+            )}
             <img
               src={item.image_url}
               alt={getCardDisplayName(item.name, item.language, item.printed_name)}

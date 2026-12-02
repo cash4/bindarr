@@ -500,6 +500,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             });
             setRecent((prev) => [{
               ...saved.card,
+              entry_id: saved.id || null,
+              member_ids: Array.isArray(saved.ids) ? saved.ids : (saved.id ? [saved.id] : []),
               preview: item.frontImage,
               provider,
               fallback_used: fallbackUsed,
@@ -672,6 +674,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
       }
       setRecent((prev) => [{
         ...saved.card,
+        entry_id: saved.id || null,
+        member_ids: Array.isArray(saved.ids) ? saved.ids : (saved.id ? [saved.id] : []),
         preview: reviewForm.frontImage || saved.card?.image_url,
         provider: activeReviewItem?.provider || 'manual',
         fallback_used: !!activeReviewItem?.fallback_used,
@@ -826,6 +830,28 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraActive, activeReviewId, activeReviewItem, reviewForm, reviewItems, savingReview, captureCurrentCard, rearmFromPill]);
 
+  const deleteSportsRecent = async (item) => {
+    if (!item) return;
+    const ids = Array.isArray(item.member_ids) && item.member_ids.length
+      ? item.member_ids
+      : (item.entry_id ? [item.entry_id] : []);
+    if (!ids.length) return;
+    try {
+      const results = await Promise.all(
+        ids.map((id) => fetch(`/api/collection/${id}?trash=0`, { method: 'DELETE' }))
+      );
+      if (results.some((r) => !r.ok)) {
+        showToast && showToast('Failed to delete scan from collection');
+        return;
+      }
+      setRecent((prev) => prev.filter((r) => r.entry_id !== item.entry_id));
+      onAddSuccess && onAddSuccess();
+      showToast && showToast(`Deleted ${item.name || 'card'} from collection`);
+    } catch {
+      showToast && showToast('Failed to delete scan from collection');
+    }
+  };
+
   const { remoteCount } = useScanRemoteHost({
     active: cameraActive && !remoteMode,
     videoRef,
@@ -863,7 +889,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         })),
       } : null,
       recentScans: recent.slice(0, 6).map((r) => ({
-        id: r.id,
+        id: r.entry_id || r.id,
+        entry_id: r.entry_id || null,
         name: r.name,
         image_url: r.preview || r.image_url,
         price: r.market_value ?? r.price_trend ?? null,
@@ -905,6 +932,14 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           setActiveReviewId(null);
           setReviewForm(null);
           break;
+        case 'delete_recent': {
+          const targetId = cmd.payload?.entry_id;
+          const target = cmd.payload?.latest
+            ? recent[0]
+            : recent.find((r) => Number(r.entry_id) === Number(targetId) || String(r.entry_id || r.id) === String(targetId));
+          if (target) deleteSportsRecent(target);
+          break;
+        }
         case 'review_swap':
           if (reviewForm?.backImage) {
             setReviewForm((f) => (f ? { ...f, frontImage: f.backImage, backImage: f.frontImage } : f));
@@ -1786,6 +1821,17 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                   >
                     ${Number(c.market_value).toFixed(2)}{c.price_suspect ? ' ⚠' : ''}
                   </span>
+                )}
+                {c.entry_id && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => deleteSportsRecent(c)}
+                    title="Delete bad scan from collection"
+                    style={{ marginLeft: 'auto', fontSize: '0.7rem', padding: '0.2rem 0.45rem', color: '#f87171', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                  >
+                    <Trash2 size={12} /> Delete
+                  </button>
                 )}
               </div>
             ))}
