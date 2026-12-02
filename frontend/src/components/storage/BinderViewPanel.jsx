@@ -361,7 +361,12 @@ export default function BinderViewPanel({
     // its side of the binder, so the page that is there stays on
     // its own side of the spine instead of sliding across it.
     binderPages = (
-      <div className="binder-page-container">
+      <div
+        className="binder-page-container"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        style={{ touchAction: 'pan-y' }}
+      >
         <div className="binder-page-left">
           {left && <CompartmentView {...pageProps(left, leftIdx)} locationType={selectedLoc.type} />}
         </div>

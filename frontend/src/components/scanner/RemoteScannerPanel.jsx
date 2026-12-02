@@ -1046,6 +1046,11 @@ export default function RemoteScannerPanel({ onClose }) {
                           <img
                             src={s.image_url}
                             alt={s.name}
+                            onError={(e) => {
+                              const cur = e.currentTarget.src || '';
+                              if (cur.endsWith('/low.webp')) e.currentTarget.src = cur.replace(/\/low\.webp$/, '/high.webp');
+                              else if (cur.endsWith('/high.webp')) e.currentTarget.src = cur.replace(/\/high\.webp$/, '/low.png');
+                            }}
                             style={{ width: '78px', height: '109px', objectFit: 'cover', borderRadius: '5px', border: '1px solid var(--border-glass)', display: 'block' }}
                           />
                         )}

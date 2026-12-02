@@ -20,6 +20,9 @@ import { useBackGuard } from '../utils/useBackGuard';
 import { useTabParam, setTabParam } from '../utils/router';
 import { useT } from '../utils/i18n';
 import { apiErrorText } from '../utils/apiError';
+import { openModals } from '../utils/modalBehavior';
+import { isEditableTarget } from '../utils/cardShortcuts';
+import { binderSpread } from '../utils/cardOptions';
 import ContainerList from './storage/ContainerList';
 import ContainerSettingsModal, { CompartmentRulesModal, CapacitySyncModal } from './storage/ContainerSettings';
 import BinderViewPanel, { BinderPageNav } from './storage/BinderViewPanel';
@@ -317,20 +320,21 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
     };
   };
 
-  const handleTouchEnd = (e) => {
-    if (!e.changedTouches || !e.changedTouches[0]) return;
-    const endX = e.changedTouches[0].clientX;
-    const endY = e.changedTouches[0].clientY;
-    const diffX = touchStartRef.current.x - endX;
-    const diffY = touchStartRef.current.y - endY;
-    if (Math.abs(diffX) > 35 && Math.abs(diffX) > Math.abs(diffY)) {
-      if (diffX > 0) {
-        setActivePageIndex(prev => Math.min(compartments.length - 1, prev + 1));
-      } else {
-        setActivePageIndex(prev => Math.max(0, prev - 1));
+  const stepBinderPage = useCallback((dir, pageCount) => {
+    if (!(pageCount > 1)) return;
+    setActivePageIndex((prev) => {
+      const clamped = Math.min(prev, pageCount - 1);
+      if (isMobile) {
+        return dir > 0 ? Math.min(pageCount - 1, clamped + 1) : Math.max(0, clamped - 1);
       }
-    }
-  };
+      const { spread } = binderSpread(clamped);
+      if (dir > 0) {
+        const next = spread * 2 + 1;
+        return next < pageCount ? next : clamped;
+      }
+      return spread <= 1 ? 0 : (spread - 1) * 2 - 1;
+    });
+  }, [isMobile]);
 
   useEffect(() => {
     const handleResize = () => { setIsMobile(window.innerWidth <= 768); setIsStacked(window.innerWidth <= 1024); };
@@ -682,6 +686,40 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
     });
     return map;
   }, [allCards, selectedLoc, setsList]);
+
+  const visibleBinderComps = useMemo(() => {
+    if (!hideEmptyPages) return compartments;
+    const nonEmpty = compartments.filter(c => (cardsByCompartment.get(c.id) || []).length > 0);
+    return nonEmpty.length > 0 ? nonEmpty : compartments;
+  }, [compartments, cardsByCompartment, hideEmptyPages]);
+
+  const handleTouchEnd = (e) => {
+    if (!e.changedTouches || !e.changedTouches[0]) return;
+    const endX = e.changedTouches[0].clientX;
+    const endY = e.changedTouches[0].clientY;
+    const diffX = touchStartRef.current.x - endX;
+    const diffY = touchStartRef.current.y - endY;
+    if (Math.abs(diffX) > 35 && Math.abs(diffX) > Math.abs(diffY) * 1.2) {
+      stepBinderPage(diffX > 0 ? 1 : -1, visibleBinderComps.length);
+    }
+  };
+
+  // Left / Right arrow keys turn pages in Binder View on desktop (when no modal or input is active).
+  useEffect(() => {
+    if (!active || viewMode !== 'layout' || !isBinderType || visibleBinderComps.length <= 1) return undefined;
+    const onKeyDown = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || openModals.length > 0 || isEditableTarget(e.target)) return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepBinderPage(1, visibleBinderComps.length);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepBinderPage(-1, visibleBinderComps.length);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, viewMode, isBinderType, visibleBinderComps.length, stepBinderPage]);
 
   // Receives the full payload built by the create wizard.
   const handleCreateLocation = async (payload) => {
@@ -1623,25 +1661,21 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
               </div>
             )}
 
-            {viewMode === 'layout' && isBinderType && compartments.length > 0 && (() => {
-              const nonEmpty = compartments.filter(c => (cardsByCompartment.get(c.id) || []).length > 0);
-              const visibleComps = hideEmptyPages && nonEmpty.length > 0 ? nonEmpty : compartments;
-              return (
-                <BinderPageNav
-                  compartments={visibleComps}
-                  activePageIndex={Math.min(activePageIndex, Math.max(0, visibleComps.length - 1))}
-                  setActivePageIndex={setActivePageIndex}
-                  isMobile={isMobile}
-                  selectedLoc={selectedLoc}
-                  handleAddCompartment={handleAddCompartment}
-                  artworkAvailable={artworkAvailable}
-                  setArtworkOpen={setArtworkOpen}
-                  hideEmptyPages={hideEmptyPages}
-                  onToggleHideEmpty={handleToggleHideEmpty}
-                  totalPageCount={compartments.length}
-                />
-              );
-            })()}
+            {viewMode === 'layout' && isBinderType && compartments.length > 0 && (
+              <BinderPageNav
+                compartments={visibleBinderComps}
+                activePageIndex={Math.min(activePageIndex, Math.max(0, visibleBinderComps.length - 1))}
+                setActivePageIndex={setActivePageIndex}
+                isMobile={isMobile}
+                selectedLoc={selectedLoc}
+                handleAddCompartment={handleAddCompartment}
+                artworkAvailable={artworkAvailable}
+                setArtworkOpen={setArtworkOpen}
+                hideEmptyPages={hideEmptyPages}
+                onToggleHideEmpty={handleToggleHideEmpty}
+                totalPageCount={compartments.length}
+              />
+            )}
 
             {viewMode === 'overview' && (
               <ContainerOverview
@@ -1656,12 +1690,9 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
               />
             )}
             <div style={{ display: viewMode === 'layout' ? 'flex' : 'none', flexDirection: 'column', gap: isBinderType ? '1rem' : '0.6rem' }}>
-              {isBinderType ? (() => {
-                const nonEmpty = compartments.filter(c => (cardsByCompartment.get(c.id) || []).length > 0);
-                const visibleComps = hideEmptyPages && nonEmpty.length > 0 ? nonEmpty : compartments;
-                return (
+              {isBinderType ? (
                 <BinderViewPanel
-                  compartments={visibleComps}
+                  compartments={visibleBinderComps}
                   allCompartments={compartments}
                   cardsByCompartment={cardsByCompartment}
                   cardsInActiveLocation={cardsInActiveLocation}
@@ -1669,7 +1700,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
                   locations={locations}
                   setsList={setsList}
                   isMobile={isMobile}
-                  activePageIndex={Math.min(activePageIndex, Math.max(0, visibleComps.length - 1))}
+                  activePageIndex={Math.min(activePageIndex, Math.max(0, visibleBinderComps.length - 1))}
                   handleTouchStart={handleTouchStart}
                   handleTouchEnd={handleTouchEnd}
                   handleAddCompartment={handleAddCompartment}
@@ -1699,8 +1730,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
                   onCardAdded={onUpdate}
                   onJumpToLocation={(locId) => { setSelectedLocationId(locId); setActivePageIndex(0); }}
                 />
-                );
-              })() : (
+              ) : (
                 <BoxViewPanel
                   compartments={compartments}
                   cardsByCompartment={cardsByCompartment}
