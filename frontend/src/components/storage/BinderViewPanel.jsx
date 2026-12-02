@@ -164,11 +164,15 @@ export default function BinderViewPanel({
   const [setCatalogs, setSetCatalogs] = useState({}); // set_id -> cards[]
   const prevPageRef = useRef(activePageIndex);
   const prevLocRef = useRef(selectedLoc?.id);
-  let turnClass = '';
-  if (prevLocRef.current === selectedLoc?.id && prevPageRef.current !== activePageIndex) {
-    turnClass = activePageIndex > prevPageRef.current ? 'binder-turn-next' : 'binder-turn-prev';
-  }
+  const [turnAnim, setTurnAnim] = useState(null); // { dir: 'next' | 'prev', id: number }
+
   useEffect(() => {
+    if (prevLocRef.current === selectedLoc?.id && prevPageRef.current !== activePageIndex) {
+      const dir = activePageIndex > prevPageRef.current ? 'next' : 'prev';
+      setTurnAnim({ dir, id: Date.now() });
+    } else if (prevLocRef.current !== selectedLoc?.id) {
+      setTurnAnim(null);
+    }
     prevPageRef.current = activePageIndex;
     prevLocRef.current = selectedLoc?.id;
   }, [activePageIndex, selectedLoc?.id]);
@@ -352,13 +356,16 @@ export default function BinderViewPanel({
     if (!activePage) return null;
     binderPages = (
       <div
-        key={`mob-${selectedLoc.id}-${targetIdx}`}
-        className={`binder-page-container ${turnClass}`}
+        className="binder-page-container"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        style={{ touchAction: 'pan-y' }}
+        style={{ touchAction: 'pan-y', perspective: '1600px' }}
       >
-        <div className="binder-page-left" style={{ width: '100%' }}>
+        <div
+          className={`binder-page-left ${turnAnim ? (turnAnim.dir === 'next' ? 'binder-mobile-next' : 'binder-mobile-prev') : ''}`}
+          onAnimationEnd={() => setTurnAnim(null)}
+          style={{ width: '100%' }}
+        >
           <CompartmentView {...pageProps(activePage, targetIdx)} locationType={selectedLoc.type} />
         </div>
       </div>
@@ -373,17 +380,22 @@ export default function BinderViewPanel({
     // its own side of the spine instead of sliding across it.
     binderPages = (
       <div
-        key={`spread-${selectedLoc.id}-${leftIdx}-${rightIdx}`}
-        className={`binder-page-container ${turnClass}`}
+        className="binder-page-container"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        style={{ touchAction: 'pan-y' }}
+        style={{ touchAction: 'pan-y', perspective: '1800px' }}
       >
-        <div className="binder-page-left">
+        <div
+          className={`binder-page-left ${turnAnim?.dir === 'prev' ? 'binder-leaf-from-spine-left' : ''}`}
+          onAnimationEnd={() => setTurnAnim(null)}
+        >
           {left && <CompartmentView {...pageProps(left, leftIdx)} locationType={selectedLoc.type} />}
         </div>
         <div className="binder-spine" />
-        <div className="binder-page-right">
+        <div
+          className={`binder-page-right ${turnAnim?.dir === 'next' ? 'binder-leaf-from-spine-right' : ''}`}
+          onAnimationEnd={() => setTurnAnim(null)}
+        >
           {right && <CompartmentView {...pageProps(right, rightIdx)} locationType={selectedLoc.type} />}
         </div>
       </div>

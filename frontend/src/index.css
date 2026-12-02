@@ -3988,42 +3988,84 @@ button, input, select, textarea {
   }
 }
 
-/* Smooth 3D binder page-turn animation (swipe, arrow keys, or Prev/Next) */
-@keyframes binderTurnNext {
+/* Smooth GPU-composited binder page-turn animation pivoted at the spine */
+@keyframes binderLeafRight {
   0% {
-    opacity: 0.45;
-    transform: perspective(1400px) rotateY(14deg) translateX(22px);
+    opacity: 0.72;
+    transform: rotateY(-24deg);
   }
   100% {
     opacity: 1;
-    transform: perspective(1400px) rotateY(0deg) translateX(0);
+    transform: rotateY(0deg);
   }
 }
 
-@keyframes binderTurnPrev {
+@keyframes binderLeafLeft {
   0% {
-    opacity: 0.45;
-    transform: perspective(1400px) rotateY(-14deg) translateX(-22px);
+    opacity: 0.72;
+    transform: rotateY(24deg);
   }
   100% {
     opacity: 1;
-    transform: perspective(1400px) rotateY(0deg) translateX(0);
+    transform: rotateY(0deg);
   }
 }
 
-.binder-turn-next {
+@keyframes binderMobileNext {
+  0% {
+    opacity: 0.75;
+    transform: translateX(18px) rotateY(6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) rotateY(0deg);
+  }
+}
+
+@keyframes binderMobilePrev {
+  0% {
+    opacity: 0.75;
+    transform: translateX(-18px) rotateY(-6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) rotateY(0deg);
+  }
+}
+
+.binder-leaf-from-spine-right {
   transform-origin: left center;
-  animation: binderTurnNext 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+  animation: binderLeafRight 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.binder-turn-prev {
+.binder-leaf-from-spine-left {
   transform-origin: right center;
-  animation: binderTurnPrev 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+  animation: binderLeafLeft 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.binder-mobile-next {
+  transform-origin: left center;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+  animation: binderMobileNext 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.binder-mobile-prev {
+  transform-origin: right center;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+  animation: binderMobilePrev 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .binder-turn-next,
-  .binder-turn-prev {
+  .binder-leaf-from-spine-right,
+  .binder-leaf-from-spine-left,
+  .binder-mobile-next,
+  .binder-mobile-prev {
     animation: none;
   }
 }
