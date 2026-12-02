@@ -1050,6 +1050,13 @@ async function initDb() {
     price_suspect_reason: `TEXT DEFAULT ''`,
   });
 
+  // Optional per-binder playset stacking across finishes + real-life binder swap tasks.
+  await addColumns('locations', {
+    stack_mix_finishes: 'INTEGER DEFAULT 0',
+    stack_limit: 'INTEGER DEFAULT NULL',
+  });
+  await run(schema.storage_tasks);
+
   // Last: this release has now brought the file up to date. Not written when a
   // step above throws, so the next boot still knows the migration is unfinished.
   await run(`PRAGMA user_version = ${releaseMarker(SCHEMA_RELEASE)}`);

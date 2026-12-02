@@ -913,4 +913,21 @@ module.exports = {
   `,
   idx_collection_trash_user_batch: `CREATE INDEX IF NOT EXISTS idx_collection_trash_user_batch ON collection_trash(user_id, batch_id)`,
   idx_collection_trash_deleted: `CREATE INDEX IF NOT EXISTS idx_collection_trash_deleted ON collection_trash(deleted_at)`,
+
+  storage_tasks: `
+    CREATE TABLE IF NOT EXISTS storage_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      card_id TEXT,
+      entry_id INTEGER,
+      card_name TEXT NOT NULL,
+      from_location_id INTEGER,
+      from_label TEXT NOT NULL,
+      to_location_id INTEGER,
+      to_label TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      done_at DATETIME
+    )
+  `,
 };

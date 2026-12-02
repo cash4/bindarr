@@ -74,8 +74,8 @@ function RowCards({ cards, sortOrder, setsList, tileMin, selectedIds, onCardClic
 function PagePockets({ compartment, cards, location, setsList, tileMin, selectedIds, onCardClick }) {
   const cols = resolvePageColumns(compartment.capacity, location.page_columns);
   const pockets = useMemo(
-    () => layoutPockets(cards, compartment.capacity, !!location.allow_stacking),
-    [cards, compartment.capacity, location.allow_stacking]
+    () => layoutPockets(cards, compartment.capacity, !!location.allow_stacking, !!location.stack_mix_finishes),
+    [cards, compartment.capacity, location.allow_stacking, location.stack_mix_finishes]
   );
   const starts = useMemo(() => dividerStarts(pockets, location.sort_order, setsList), [pockets, location.sort_order, setsList]);
   return (

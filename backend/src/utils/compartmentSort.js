@@ -148,29 +148,65 @@ function compartmentLabel(comp, locationType) {
   return `${noun} ${comp.idx}`;
 }
 
-// Which copies share one slot in a container with allow_stacking on: the same
-// printing of the same card in the same language. Condition is deliberately not
-// part of it, matching the collection view's "stack duplicates", which only
-// splits by condition when the owner asks it to. The SQL and JS forms have to
-// agree — one counts occupancy, the other decides where a copy is filed — so
-// both default a legacy NULL the same way.
+// Automatic finish priority for playset stacking when a pocket is full and a
+// better finish arrives (higher = preferred to stay in the binder pocket).
+const FINISH_PRIORITY = {
+  normal: 0,
+  base: 0,
+  unlimited: 0,
+  nonfoil: 0,
+  insert: 10,
+  promo: 12,
+  'reverse holofoil': 20,
+  holofoil: 30,
+  foil: 30,
+  chrome: 32,
+  prizm: 34,
+  refractor: 38,
+  'etched foil': 40,
+  'borderless foil': 42,
+  '1st edition': 44,
+  numbered: 46,
+  enchanted: 48,
+  'starlight / qcr': 48,
+  relic: 50,
+  auto: 55,
+};
+function finishRank(printing) {
+  const key = String(printing || 'Normal').trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(FINISH_PRIORITY, key)) return FINISH_PRIORITY[key];
+  if (/\bauto\b|autograph/i.test(key)) return 55;
+  if (/relic|patch|mem/i.test(key)) return 50;
+  if (/\/\d+|numbered|gold|black|1\/1/i.test(key)) return 46;
+  if (/refractor|prizm|chrome|foil|holo/i.test(key)) return 35;
+  return 25; // custom non-base parallel/variant ranks above Normal
+}
+
+// Which copies share one slot in a container with allow_stacking on: by default
+// the same printing of the same card in the same language; with mixFinishes on,
+// all finishes of the same card in the same language share one pocket.
 const STACK_KEY_SQL = `card_id || '|' || COALESCE(printing, 'Normal') || '|' || COALESCE(language, 'English')`;
-function stackKey(row) {
+const STACK_KEY_MIX_SQL = `card_id || '|' || COALESCE(language, 'English')`;
+function stackKey(row, mixFinishes = false) {
   const id = row.card_id !== undefined ? row.card_id : row.id;
+  if (mixFinishes) return `${id}|${row.language || 'English'}`;
   return `${id}|${row.printing || 'Normal'}|${row.language || 'English'}`;
 }
 
 // How full a compartment is, as SQL over its collection rows: the copies in it,
-// or on a stacking container the pockets they use (one per stack). Every
-// capacity check reads this one expression — it used to be written five ways,
-// some counting rows and some copies — so none can disagree about when a page is
-// full. `stacking` is a boolean, or a SQL expression when the query spans
-// containers.
-function occupancySql(stacking) {
+// or on a stacking container the pockets they use (one per stack).
+function occupancySql(stacking, mixFinishes = false) {
   const stacks = `COUNT(DISTINCT ${STACK_KEY_SQL})`;
+  const mixedStacks = `COUNT(DISTINCT ${STACK_KEY_MIX_SQL})`;
   const copies = 'COALESCE(SUM(quantity), 0)';
-  if (typeof stacking === 'string') return `CASE WHEN ${stacking} THEN ${stacks} ELSE ${copies} END`;
-  return stacking ? stacks : copies;
+  if (typeof stacking === 'string') {
+    if (typeof mixFinishes === 'string') {
+      return `CASE WHEN ${stacking} AND ${mixFinishes} THEN ${mixedStacks} WHEN ${stacking} THEN ${stacks} ELSE ${copies} END`;
+    }
+    return `CASE WHEN ${stacking} THEN ${stacks} ELSE ${copies} END`;
+  }
+  if (!stacking) return copies;
+  return mixFinishes ? mixedStacks : stacks;
 }
 
 // Fixed slots (locations.fixed_slots): a binder can pin a set's cards to the
@@ -268,11 +304,11 @@ function compartmentStartSlots(compartments) {
 // Anything else on the page — a manual placement, a second copy of a pinned card
 // — keeps its pocket if that is free, otherwise takes the first free pocket no
 // set reserves, then any free pocket, and only past capacity if the page is full.
-function fixedPagePositions(cards, { ranges, startSlot, capacity, allowStacking }) {
+function fixedPagePositions(cards, { ranges, startSlot, capacity, allowStacking, mixFinishes = false }) {
   const taken = new Map(); // local slot -> stack key
   const positions = new Map();
   const claim = (local, card) => {
-    const key = stackKey(card);
+    const key = stackKey(card, mixFinishes);
     if (taken.has(local) && !(allowStacking && taken.get(local) === key)) return false;
     taken.set(local, key);
     positions.set(card.id, local * 1000);
@@ -304,13 +340,13 @@ function fixedPagePositions(cards, { ranges, startSlot, capacity, allowStacking 
 // per stack, so the copies that share a pocket keep sharing it. Giving every row
 // its own pocket there split each stack across the page the next time anything
 // was filed.
-function sortedPagePositions(sorted, { allowStacking }) {
+function sortedPagePositions(sorted, { allowStacking, mixFinishes = false }) {
   const positions = new Map();
   const stackPocket = new Map();
   let next = 0;
   for (const card of sorted) {
     if (!allowStacking) { positions.set(card.id, ++next * 1000); continue; }
-    const key = stackKey(card);
+    const key = stackKey(card, mixFinishes);
     if (!stackPocket.has(key)) stackPocket.set(key, ++next * 1000);
     positions.set(card.id, stackPocket.get(key));
   }
@@ -323,7 +359,7 @@ async function loadCompartments(database, locationId, userId) {
   // caller: occupancy is the one thing all of them read off these rows, and it
   // means a different thing on a stacking container (slots used, not cards held).
   const compartments = await dbClient.all(
-    `SELECT c.*, l.allow_stacking FROM compartments c JOIN locations l ON c.location_id = l.id
+    `SELECT c.*, l.allow_stacking, l.stack_mix_finishes, l.stack_limit FROM compartments c JOIN locations l ON c.location_id = l.id
      WHERE c.location_id = ? ORDER BY c.idx ASC`,
     [locationId]
   );
@@ -341,8 +377,9 @@ async function loadCompartments(database, locationId, userId) {
   });
 
   const stacking = compartments.some(c => c.allow_stacking);
+  const mixFinishes = stacking && compartments.some(c => c.stack_mix_finishes);
   const countRows = await dbClient.all(
-    `SELECT compartment_id, ${occupancySql(stacking)} as cnt
+    `SELECT compartment_id, ${occupancySql(stacking, mixFinishes)} as cnt
      FROM collection WHERE user_id = ? AND compartment_id IN (${placeholders}) GROUP BY compartment_id`,
     [userId, ...ids]
   );
@@ -467,6 +504,9 @@ class Container {
     }));
     this.byId = new Map(this.comps.map(c => [c.id, c]));
     this.stacking = this.comps.some(c => c.allow_stacking) || !!location.allow_stacking;
+    this.mixFinishes = this.stacking && (this.comps.some(c => c.stack_mix_finishes) || !!location.stack_mix_finishes);
+    const rawLimit = location.stack_limit ?? this.comps.find(c => c.stack_limit > 0)?.stack_limit ?? null;
+    this.stackLimit = (Number.isInteger(Number(rawLimit)) && Number(rawLimit) > 0) ? Number(rawLimit) : null;
     this.cmp = comparatorFor(location.sort_order, location.foil_sorting);
     this.resort = resort;
     this.ranges = fixedSlotRanges(location.fixed_slots);
@@ -499,7 +539,7 @@ class Container {
       // One entry per stack: filing counts the pockets a page uses, not its rows.
       const seen = new Set();
       comp.list = sorted.filter(card => {
-        const key = stackKey(card);
+        const key = stackKey(card, this.mixFinishes);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -513,7 +553,7 @@ class Container {
     const pocket = Math.floor((card.position || 0) / 1000);
     comp.pockets.set(pocket, (comp.pockets.get(pocket) || 0) + 1);
     if (!this.stacking) return false;
-    const key = stackKey(card);
+    const key = stackKey(card, this.mixFinishes);
     const had = comp.keys.get(key) || 0;
     comp.keys.set(key, had + 1);
     if (card.position > 0 && !comp.locked && !this.twins.has(key)) this.twins.set(key, card);
@@ -540,11 +580,34 @@ class Container {
     // Stacking container: a duplicate rides in the pocket its twin already holds,
     // so it claims no new slot and a full container still accepts it. Checked
     // before the "everything is full" bail-out below for exactly that reason.
+    // When `stack_limit` is set (e.g. 4 for a playset), a full pocket either
+    // upgrades (evicting the lowest-ranked finish to overflow) or overflows.
     if (this.stacking) {
-      const twin = this.twins.get(stackKey(card));
+      const key = stackKey(card, this.mixFinishes);
+      const twin = this.twins.get(key);
       if (twin) {
         const twinComp = this.byId.get(twin.compartment_id);
         const seq = Math.max(1, Math.round(twin.position / 1000));
+        if (this.stackLimit) {
+          const sameStack = this.members.filter(c => c.compartment_id === twin.compartment_id && stackKey(c, this.mixFinishes) === key);
+          if (sameStack.length >= this.stackLimit) {
+            const worst = sameStack.slice().sort((a, b) => finishRank(a.printing) - finishRank(b.printing) || a._seq - b._seq)[0];
+            if (worst && finishRank(card.printing) > finishRank(worst.printing)) {
+              const fromLabel = `${location.name} • ${compartmentLabel(twinComp, location.type)}, Pos ${seq}`;
+              return {
+                location_id: location.id,
+                compartment_id: twin.compartment_id,
+                position: twin.position,
+                label: `${compartmentLabel(twinComp, location.type)}, Pos ${seq} (in ${location.name})`,
+                reason: `Upgraded pocket (${card.printing || 'Foil'} replaced ${worst.printing || 'Normal'}) in ${compartmentLabel(twinComp, location.type)}`,
+                stacked: true,
+                evict: worst,
+                evictFromLabel: fromLabel,
+              };
+            }
+            return OVERFLOW;
+          }
+        }
         return {
           location_id: location.id,
           compartment_id: twin.compartment_id,
@@ -720,8 +783,8 @@ class Container {
       comp.units -= 1;
       return;
     }
-    const key = stackKey(card);
-    const sameStack = this.members.filter(c => c.compartment_id === comp.id && stackKey(c) === key);
+    const key = stackKey(card, this.mixFinishes);
+    const sameStack = this.members.filter(c => c.compartment_id === comp.id && stackKey(c, this.mixFinishes) === key);
     if (sameStack.length === 0) {
       comp.keys.delete(key);
       comp.units -= 1;
@@ -735,7 +798,7 @@ class Container {
     }
     if (this.twins.get(key) === card) {
       this.twins.delete(key);
-      const twin = this.members.find(c => stackKey(c) === key && c.position > 0 && !this.byId.get(c.compartment_id).locked);
+      const twin = this.members.find(c => stackKey(c, this.mixFinishes) === key && c.position > 0 && !this.byId.get(c.compartment_id).locked);
       if (twin) this.twins.set(key, twin);
     }
   }
@@ -768,7 +831,7 @@ function schemeLabel(sortOrder, card) {
   return scheme;
 }
 
-const OTHER_LOCATION_COLUMNS = 'id, name, type, sort_order, foil_sorting, rule_type, rule_config, game, allow_stacking, fixed_slots, user_id';
+const OTHER_LOCATION_COLUMNS = 'id, name, type, sort_order, foil_sorting, rule_type, rule_config, game, allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, user_id';
 
 // Several placements in a row, each against the ones before it, across every
 // container a copy can overflow into. Nothing is written: callers write what
@@ -799,8 +862,9 @@ class FilingPlan {
       cards = [];
       const ids = comps.map(c => c.id);
       const stacking = comps.some(c => c.allow_stacking);
+      const mixFinishes = stacking && comps.some(c => c.stack_mix_finishes);
       const rows = ids.length ? await this.db.all(
-        `SELECT compartment_id, ${occupancySql(stacking)} AS cnt
+        `SELECT compartment_id, ${occupancySql(stacking, mixFinishes)} AS cnt
            FROM collection WHERE user_id = ? AND compartment_id IN (${ids.map(() => '?').join(',')}) AND location_id IS NOT ?
           GROUP BY compartment_id`,
         [location.user_id, ...ids, location.id]
@@ -840,28 +904,58 @@ class FilingPlan {
     return this.recommendIn(this.primary, card, new Set([this.primary.location.id]));
   }
 
-  async recommendIn(container, card, visited) {
-    const rec = container.decide(card);
-    if (rec !== OVERFLOW) return rec;
-    for (const otherLoc of await this.otherLocations(container.location)) {
+  async recommendOverflow(sourceLocation, card, visited) {
+    for (const otherLoc of await this.otherLocations(sourceLocation)) {
       if (visited.has(otherLoc.id)) continue;
       const other = await this.container(otherLoc);
-      if (!other.comps.some(c => c.capacity - c.units > 0)) continue;
+      if (!other.comps.some(c => c.capacity - c.units > 0) && !other.stacking) continue;
       const otherRec = await this.recommendIn(other, card, new Set([...visited, otherLoc.id]));
       if (otherRec) {
         return {
           ...otherRec,
-          reason: `"${container.location.name}" is full — overflowed to "${otherLoc.name}". ${otherRec.reason || ''}`.trim()
+          reason: `"${sourceLocation.name}" is full — overflowed to "${otherLoc.name}". ${otherRec.reason || ''}`.trim()
         };
       }
     }
     return null;
   }
 
+  async recommendIn(container, card, visited) {
+    const rec = container.decide(card);
+    if (rec === OVERFLOW) {
+      return this.recommendOverflow(container.location, card, visited);
+    }
+    if (rec && rec.evict) {
+      const overflowTarget = await this.recommendOverflow(container.location, rec.evict, visited);
+      return {
+        ...rec,
+        evictedPlacement: {
+          entry: rec.evict,
+          target: overflowTarget,
+          fromLocationId: container.location.id,
+          fromLabel: rec.evictFromLabel || container.location.name,
+          incomingPrinting: card.printing || 'Normal',
+        },
+      };
+    }
+    return rec;
+  }
+
   // Keep a placement recommend() returned, so later copies are filed around it. A
   // copy already in the collection leaves the slot it had, as it will once written.
   commit(card, rec) {
     if (!rec) return;
+    if (rec.evictedPlacement) {
+      const ev = rec.evictedPlacement;
+      if (ev.entry && ev.entry.entry_id != null) {
+        for (const loaded of this.containers.values()) loaded.remove(ev.entry.entry_id);
+      }
+      if (ev.target) {
+        const dest = this.containers.get(ev.target.location_id);
+        if (dest) dest.commit(ev.entry, ev.target);
+        this.touchedComps.add(ev.target.compartment_id);
+      }
+    }
     if (card.entry_id != null) for (const loaded of this.containers.values()) loaded.remove(card.entry_id);
     const container = this.containers.get(rec.location_id);
     if (container) container.commit(card, rec);
@@ -899,7 +993,25 @@ async function planResort(database, location) {
 
   const plan = await FilingPlan.open(dbClient, location, { resort: true });
   const placed = [];
-  for (const entry of sortCards(cards, location.sort_order, location.foil_sorting)) {
+  const ordered = sortCards(cards, location.sort_order, location.foil_sorting);
+  // When a stacking container caps copies per pocket (`stack_limit`), process
+  // higher-ranked finishes first within each card group so the best finishes
+  // keep the pocket and lower finishes overflow to another container / Unsorted.
+  if (location.allow_stacking && location.stack_limit > 0) {
+    const mix = !!location.stack_mix_finishes;
+    const rankByKey = new Map();
+    ordered.forEach((c, i) => {
+      const k = stackKey(c, mix);
+      if (!rankByKey.has(k)) rankByKey.set(k, i);
+    });
+    ordered.sort((a, b) => {
+      const ka = stackKey(a, mix);
+      const kb = stackKey(b, mix);
+      if (ka === kb) return finishRank(b.printing) - finishRank(a.printing);
+      return rankByKey.get(ka) - rankByKey.get(kb);
+    });
+  }
+  for (const entry of ordered) {
     const recommended = await plan.recommend(entry);
     if (recommended) {
       plan.commit(entry, recommended);
@@ -971,16 +1083,17 @@ async function rebalanceCompartment(database, compartmentId, sortOrder, foilSort
   // 1..n would slide #23 into slot 1. Pages past the reserved range sort as usual.
   let positions = null;
   const loc = await dbClient.get(
-    `SELECT l.id, l.type, l.fixed_slots, l.allow_stacking FROM compartments cp JOIN locations l ON l.id = cp.location_id WHERE cp.id = ?`,
+    `SELECT l.id, l.type, l.fixed_slots, l.allow_stacking, l.stack_mix_finishes FROM compartments cp JOIN locations l ON l.id = cp.location_id WHERE cp.id = ?`,
     [compartmentId]
   );
+  const mixFinishes = !!(loc && loc.allow_stacking && loc.stack_mix_finishes);
   const ranges = loc && fixedSlotRanges(loc.fixed_slots);
   if (ranges) {
     const comps = await dbClient.all(`SELECT id, idx, capacity FROM compartments WHERE location_id = ?`, [loc.id]);
     const startSlot = compartmentStartSlots(comps).get(Number(compartmentId));
     const capacity = comps.find(c => c.id === Number(compartmentId)).capacity;
     if (startSlot <= lastReservedSlot(ranges)) {
-      positions = fixedPagePositions(cards, { ranges, startSlot, capacity, allowStacking: !!loc.allow_stacking });
+      positions = fixedPagePositions(cards, { ranges, startSlot, capacity, allowStacking: !!loc.allow_stacking, mixFinishes });
     }
   }
   if (!positions) {
@@ -988,7 +1101,7 @@ async function rebalanceCompartment(database, compartmentId, sortOrder, foilSort
     // part of it. Renumbering it 1..n turned pockets 1, 5 and 9 into 1, 2 and 3
     // after any add. A Custom box row is an order, and is still renumbered.
     if (sortOrder === 'custom' && loc && isBinderType(loc.type)) return;
-    positions = sortedPagePositions(sortCards(cards, sortOrder, foilSorting), { allowStacking: !!(loc && loc.allow_stacking) });
+    positions = sortedPagePositions(sortCards(cards, sortOrder, foilSorting), { allowStacking: !!(loc && loc.allow_stacking), mixFinishes });
   }
 
   const entries = [...positions];
@@ -1069,7 +1182,47 @@ function getSortCategory(card, sortOrder) {
   return null;
 }
 
+// Move a pocket-evicted copy to its overflow destination (or Unsorted) and
+// record a real-life binder action item in `storage_tasks` so the physical
+// binder never drifts out of sync with Bindarr.
+async function applyEvictionAndTask(database, userId, evictedPlacement) {
+  if (!evictedPlacement || !evictedPlacement.entry || !evictedPlacement.entry.entry_id) return null;
+  const dbClient = database || db;
+  const { entry, target, fromLocationId, fromLabel, incomingPrinting } = evictedPlacement;
+  if (target) {
+    await dbClient.run(
+      `UPDATE collection SET location_id = ?, compartment_id = ?, position = ? WHERE id = ? AND user_id = ?`,
+      [target.location_id, target.compartment_id, target.position, entry.entry_id, userId]
+    );
+  } else {
+    await dbClient.run(
+      `UPDATE collection SET location_id = NULL, compartment_id = NULL, position = 0 WHERE id = ? AND user_id = ?`,
+      [entry.entry_id, userId]
+    );
+  }
+  const toLabel = target ? (target.label || 'Another container') : 'Unsorted';
+  const reason = `Upgraded pocket to ${incomingPrinting || 'better finish'} — move ${entry.printing || 'Normal'} copy out`;
+  await dbClient.run(
+    `INSERT INTO storage_tasks (user_id, card_id, entry_id, card_name, from_location_id, from_label, to_location_id, to_label, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      userId,
+      entry.card_id || null,
+      entry.entry_id,
+      entry.name || entry.card_id || 'Card',
+      fromLocationId || null,
+      fromLabel || 'Binder',
+      target ? target.location_id : null,
+      toLabel,
+      reason,
+    ]
+  );
+  return { entry_id: entry.entry_id, toLabel, reason };
+}
+
 module.exports = {
+  finishRank,
+  applyEvictionAndTask,
   sortCards,
   compartmentLabel,
   isBinderType,

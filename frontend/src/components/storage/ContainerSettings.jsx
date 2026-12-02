@@ -48,7 +48,9 @@ export function CapacitySyncModal({ capacityUpdatePending, setCapacityUpdatePend
 export default function ContainerSettingsModal({
   selectedLoc, isBinderType, setsList, filterFieldOptions,
   nameDraft, setNameDraft, countDraft, setCountDraft, capacityDraft, setCapacityDraft,
-  columnsDraft, setColumnsDraft, stackingDraft, setStackingDraft, fixedDraft, setFixedDraft,
+  columnsDraft, setColumnsDraft, stackingDraft, setStackingDraft,
+  mixFinishesDraft, setMixFinishesDraft, stackLimitDraft, setStackLimitDraft,
+  fixedDraft, setFixedDraft,
   sortDraft, setSortDraft, filterDraft, setFilterDraft,
   setShowRulesModal, saveContainerSettings,
 }) {
@@ -115,20 +117,57 @@ export default function ContainerSettingsModal({
             shared slot has nothing to show — the pocket grid is what makes a
             stack visible. */}
         {isBinderType && (
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem' }}>
-            <input
-              type="checkbox"
-              id="allowStackingOpt"
-              checked={stackingDraft}
-              onChange={(e) => setStackingDraft(e.target.checked)}
-              style={{ width: '16px', height: '16px', cursor: 'pointer', marginTop: '0.1rem', flexShrink: 0 }}
-            />
-            <label htmlFor="allowStackingOpt" style={{ cursor: 'pointer', margin: 0, fontSize: '0.75rem', color: 'var(--text-primary)', lineHeight: 1.35 }}>
-              <strong>{t('loc.allowStacking')}</strong>
-              <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.7rem' }}>
-                {t('loc.allowStackingHint')}
-              </span>
-            </label>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem' }}>
+              <input
+                type="checkbox"
+                id="allowStackingOpt"
+                checked={stackingDraft}
+                onChange={(e) => setStackingDraft(e.target.checked)}
+                style={{ width: '16px', height: '16px', cursor: 'pointer', marginTop: '0.1rem', flexShrink: 0 }}
+              />
+              <label htmlFor="allowStackingOpt" style={{ cursor: 'pointer', margin: 0, fontSize: '0.75rem', color: 'var(--text-primary)', lineHeight: 1.35 }}>
+                <strong>{t('loc.allowStacking')}</strong>
+                <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.7rem' }}>
+                  {t('loc.allowStackingHint')}
+                </span>
+              </label>
+            </div>
+            {stackingDraft && (
+              <div style={{ marginLeft: '1.45rem', paddingLeft: '0.75rem', borderLeft: '2px solid var(--border-glass)', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem' }}>
+                  <input
+                    type="checkbox"
+                    id="mixFinishesOpt"
+                    checked={!!mixFinishesDraft}
+                    onChange={(e) => setMixFinishesDraft(e.target.checked)}
+                    style={{ width: '15px', height: '15px', cursor: 'pointer', marginTop: '0.1rem', flexShrink: 0 }}
+                  />
+                  <label htmlFor="mixFinishesOpt" style={{ cursor: 'pointer', margin: 0, fontSize: '0.73rem', color: 'var(--text-primary)', lineHeight: 1.35 }}>
+                    <strong>Mix finishes in same pocket</strong>
+                    <span style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.68rem' }}>
+                      Stack Normal, Foil, and other finishes of the same card together (best finish shown on top).
+                    </span>
+                  </label>
+                </div>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', fontSize: '0.72rem', color: 'var(--text-secondary)', maxWidth: '240px' }}>
+                  <span>Max copies per pocket (optional)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="99"
+                    className="input-control"
+                    value={stackLimitDraft}
+                    onChange={(e) => setStackLimitDraft(e.target.value)}
+                    placeholder="Unlimited (e.g. 4 for playset)"
+                    style={{ padding: '0.32rem 0.5rem', fontSize: '0.82rem' }}
+                  />
+                  <span style={{ color: 'var(--text-muted)', fontSize: '0.67rem', lineHeight: 1.35 }}>
+                    Extras overflow to another container or Unsorted; better finishes upgrade a full pocket and add a swap task.
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
         )}
 

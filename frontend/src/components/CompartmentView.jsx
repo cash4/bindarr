@@ -153,6 +153,7 @@ export default function CompartmentView({
   // Container has allow_stacking: every copy of a card shares one pocket instead
   // of taking one each. See stackPocketCards in utils/stackTiles.
   allowStacking = false,
+  mixFinishes = false,
   // Binder's locations.page_columns: pockets per row on a binder page. null is
   // automatic, worked out from the page's capacity (see utils/binderLayout).
   pageColumns = null,
@@ -431,7 +432,7 @@ export default function CompartmentView({
     // Don't let the recommendation grow the page past capacity — that rendered a
     // phantom extra pocket (a 10th slot on a full 9-card page). Filing into a full
     // page shifts the others; the displaced last card moves to the next page.
-    const pockets = layoutPockets(cards, compartment.capacity, allowStacking);
+    const pockets = layoutPockets(cards, compartment.capacity, allowStacking, mixFinishes);
 
     if (recommendedSpot && recommendedSpot.index >= 0) {
       const recIdx = Math.min(recommendedSpot.index, pockets.length - 1);

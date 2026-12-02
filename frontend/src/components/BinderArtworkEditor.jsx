@@ -371,7 +371,7 @@ function BinderArtworkEditor({ location, compartments, pageIndex, cardsByCompart
     patch({ transform: { ...transform, xMm: transform.xMm + move[0], yMm: transform.yMm + move[1] } });
   };
 
-  const pageCards = (page) => (page ? layoutPockets(cardsByCompartment.get(page.id) || [], page.capacity, !!location.allow_stacking) : []);
+  const pageCards = (page) => (page ? layoutPockets(cardsByCompartment.get(page.id) || [], page.capacity, !!location.allow_stacking, !!location.stack_mix_finishes) : []);
   const cardsBySide = { left: pageCards(anchor), right: pageCards(facing) };
   const pageBySide = { left: anchor, right: facing };
   const labelFor = (tile) => t('binderArt.label', {

@@ -6,7 +6,7 @@ const tcgdexApi = require('../../tcgdexApi');
 const cardApi = require('../../utils/cardApi');
 const games = require('../../utils/games');
 const { recordPrice } = require('../../utils/priceHelpers');
-const { rebalanceCompartments } = require('../../utils/compartmentSort');
+const { rebalanceCompartments, applyEvictionAndTask } = require('../../utils/compartmentSort');
 const { placeCopies, describePlacement } = require('../../utils/collectionHelpers');
 const { readQuantity } = require('../../utils/requestBounds');
 const { wantCards } = require('../../utils/defaultWishlist');
@@ -206,6 +206,9 @@ async function addCardToCollection(user, body, { resolvedCard = null } = {}) {
       lastInsertedId = result.lastID;
       if (place.compartment_id) lastPlacedId = lastInsertedId;
       insertedIds.push(lastInsertedId);
+      if (place.evictedPlacement) {
+        await applyEvictionAndTask(db, req.user.id, place.evictedPlacement);
+      }
     }
 
     if (plan) await rebalanceCompartments(db, plan.touched());

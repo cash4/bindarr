@@ -89,6 +89,7 @@ export default function BinderViewPanel({
     compartment: c,
     cards: cardsByCompartment.get(c.id) || [],
     allowStacking: !!selectedLoc.allow_stacking,
+    mixFinishes: !!selectedLoc.stack_mix_finishes,
     pageColumns: selectedLoc.page_columns,
     sortOrder: selectedLoc.sort_order,
     setsList,

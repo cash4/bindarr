@@ -12,6 +12,7 @@ const {
   planResort,
   writePlacements,
   occupancySql,
+  applyEvictionAndTask,
   normalizeFixedSlots
 } = require('../utils/compartmentSort');
 const { defaultCompartmentPlan, normalizeRuleConfig } = require('../utils/collectionHelpers');
@@ -157,7 +158,7 @@ router.get('/locations', async (req, res) => {
              -- Measured against total_capacity, which counts slots: on a stacking
              -- container the duplicates sharing a pocket are one occupant, so
              -- counting cards there would report a nine-pocket page as overfull.
-             (SELECT ${occupancySql('l.allow_stacking')}
+             (SELECT ${occupancySql('l.allow_stacking', 'l.stack_mix_finishes')}
                 FROM collection
                 WHERE user_id = l.user_id
                   AND compartment_id IN (SELECT id FROM compartments WHERE location_id = l.id)) as total_cards
@@ -287,7 +288,7 @@ router.get('/locations/:id', async (req, res) => {
 
 router.put('/locations/:id', async (req, res) => {
   const { id } = req.params;
-  const { name, type, sort_order, foil_sorting, rule_type, rule_config, game, locked, allow_stacking, fixed_slots, page_columns } = req.body;
+  const { name, type, sort_order, foil_sorting, rule_type, rule_config, game, locked, allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, page_columns } = req.body;
   if (type !== undefined && !LOCATION_TYPES.includes(type)) {
     return res.status(400).json({ error: 'Invalid location type' });
   }
@@ -361,12 +362,20 @@ router.put('/locations/:id', async (req, res) => {
           rule_config = COALESCE(?, rule_config),
           game = COALESCE(?, game),
           locked = COALESCE(?, locked),
-          allow_stacking = COALESCE(?, allow_stacking)
+          allow_stacking = COALESCE(?, allow_stacking),
+          stack_mix_finishes = COALESCE(?, stack_mix_finishes)
         WHERE id = ? AND user_id = ?
       `, [name, type, sortOrder, foil_sorting, rule_type, ruleConfigJson, game,
           locked === undefined ? null : (locked ? 1 : 0),
           allow_stacking === undefined ? null : (allow_stacking ? 1 : 0),
+          stack_mix_finishes === undefined ? null : (stack_mix_finishes ? 1 : 0),
           id, req.user.id]);
+      if (stack_limit !== undefined) {
+        const parsedLimit = (stack_limit === null || stack_limit === '')
+          ? null
+          : Math.max(1, Math.min(99, parseInt(stack_limit, 10) || 1));
+        await db.run(`UPDATE locations SET stack_limit = ? WHERE id = ? AND user_id = ?`, [parsedLimit, id, req.user.id]);
+      }
       // Its own statement: null is how the client turns it off, which COALESCE can't express.
       if (fixedSlotsJson !== undefined) {
         await db.run(`UPDATE locations SET fixed_slots = ? WHERE id = ? AND user_id = ?`, [fixedSlotsJson, id, req.user.id]);
@@ -858,6 +867,7 @@ router.post('/locations/:id/apply-all', async (req, res) => {
       const entries = await loadEntries(entry_ids, req.user.id);
       const plan = await FilingPlan.open(db, location);
       const placements = [];
+      const evictions = [];
       const seen = new Set();
       for (const entryId of entry_ids) {
         const entry = entries.get(String(entryId));
@@ -867,6 +877,7 @@ router.post('/locations/:id/apply-all', async (req, res) => {
         const recommended = await plan.recommend(entry);
         if (!recommended) continue;
         plan.commit(entry, recommended);
+        if (recommended.evictedPlacement) evictions.push(recommended.evictedPlacement);
         // The container the slot is in: a card that overflowed sits in another one,
         // and filing it under this one made deleting this container evict it.
         placements.push({
@@ -877,6 +888,9 @@ router.post('/locations/:id/apply-all', async (req, res) => {
         });
       }
       await writePlacements(db, placements, req.user.id);
+      for (const ev of evictions) {
+        await applyEvictionAndTask(db, req.user.id, ev);
+      }
       // Each position above is the copy's place among the cards already there, so
       // one filed between two cards shares a number with the next until its
       // compartment is renumbered (filing 200 cards left 200 pockets holding two).
@@ -920,12 +934,39 @@ router.post('/locations/:id/resort', async (req, res) => {
       if (placed.length === 0) return [];
 
       await db.run(`UPDATE collection SET compartment_id = NULL, position = 0 WHERE location_id = ? AND user_id = ?`, [id, req.user.id]);
+      const movedOut = [];
+      for (const p of placed) {
+        if (!p.recommended) {
+          // Exceeded stack_limit or capacity with no overflow container: move to Unsorted.
+          await db.run(`UPDATE collection SET location_id = NULL, compartment_id = NULL, position = 0 WHERE id = ? AND user_id = ?`, [p.entry.entry_id, req.user.id]);
+          if (location.stack_limit > 0) movedOut.push({ entry: p.entry, toLocationId: null, toLabel: 'Unsorted' });
+        } else if (p.recommended.location_id && p.recommended.location_id !== Number(id) && location.stack_limit > 0) {
+          movedOut.push({ entry: p.entry, toLocationId: p.recommended.location_id, toLabel: p.recommended.label || 'Another container' });
+        }
+      }
       await writePlacements(db, placed.filter(p => p.recommended).map(p => ({
         id: p.entry.entry_id,
         location_id: p.recommended.location_id || Number(id),
         compartment_id: p.recommended.compartment_id,
         position: p.recommended.position,
       })), req.user.id);
+      for (const m of movedOut) {
+        await db.run(
+          `INSERT INTO storage_tasks (user_id, card_id, entry_id, card_name, from_location_id, from_label, to_location_id, to_label, reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            req.user.id,
+            m.entry.card_id || null,
+            m.entry.entry_id,
+            m.entry.name || m.entry.card_id || 'Card',
+            Number(id),
+            location.name,
+            m.toLocationId,
+            m.toLabel,
+            `Over ${location.stack_limit}-copy pocket limit — remove ${m.entry.printing || 'Normal'} copy`,
+          ]
+        );
+      }
       // This container is refilled in order, so its own positions are final. Cards
       // that overflowed were filed into another container's order: renumber those
       // compartments by their own scheme, as any other add into them is.
@@ -939,6 +980,52 @@ router.post('/locations/:id/resort', async (req, res) => {
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Failed to re-sort container' });
+  }
+});
+
+// Real-life binder action checklist: created whenever a full playset pocket is
+// upgraded by a better finish or trimmed on re-sort, so physical binders stay
+// in sync with Bindarr.
+router.get('/storage-tasks', async (req, res) => {
+  try {
+    const tasks = await db.all(
+      `SELECT id, card_id, entry_id, card_name, from_location_id, from_label, to_location_id, to_label, reason, created_at
+         FROM storage_tasks
+        WHERE user_id = ? AND done_at IS NULL
+        ORDER BY created_at DESC, id DESC
+        LIMIT 100`,
+      [req.user.id]
+    );
+    res.json(tasks);
+  } catch (err) {
+    console.error('GET /storage-tasks failed:', err.message);
+    res.status(500).json({ error: 'Failed to load binder tasks' });
+  }
+});
+
+router.post('/storage-tasks/:id/done', async (req, res) => {
+  try {
+    await db.run(
+      `UPDATE storage_tasks SET done_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?`,
+      [req.params.id, req.user.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('POST /storage-tasks/:id/done failed:', err.message);
+    res.status(500).json({ error: 'Failed to complete binder task' });
+  }
+});
+
+router.post('/storage-tasks/done-all', async (req, res) => {
+  try {
+    await db.run(
+      `UPDATE storage_tasks SET done_at = CURRENT_TIMESTAMP WHERE user_id = ? AND done_at IS NULL`,
+      [req.user.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('POST /storage-tasks/done-all failed:', err.message);
+    res.status(500).json({ error: 'Failed to complete binder tasks' });
   }
 });
 

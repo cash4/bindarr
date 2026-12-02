@@ -78,6 +78,27 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
   const [capacityDraft, setCapacityDraft] = useState('');
   const [countDraft, setCountDraft] = useState('');
   const [stackingDraft, setStackingDraft] = useState(false);
+  const [mixFinishesDraft, setMixFinishesDraft] = useState(false);
+  const [stackLimitDraft, setStackLimitDraft] = useState('');
+  // Real-life binder action checklist (pocket finish upgrades / playset trim moves).
+  const [storageTasks, setStorageTasks] = useState([]);
+  const loadStorageTasks = useCallback(() => {
+    fetch('/api/storage-tasks')
+      .then(r => (r.ok ? r.json() : []))
+      .then(d => { if (Array.isArray(d)) setStorageTasks(d); })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (active) loadStorageTasks();
+  }, [active, statsTrigger, loadStorageTasks]);
+  const completeStorageTask = async (taskId) => {
+    setStorageTasks(prev => prev.filter(item => item.id !== taskId));
+    await fetch(`/api/storage-tasks/${taskId}/done`, { method: 'POST' }).catch(() => {});
+  };
+  const completeAllStorageTasks = async () => {
+    setStorageTasks([]);
+    await fetch('/api/storage-tasks/done-all', { method: 'POST' }).catch(() => {});
+  };
   // Binder page width in pockets: '' = automatic (from the page capacity).
   const [columnsDraft, setColumnsDraft] = useState('');
   // Fixed slots by collector number: null = off, else rows of { set_id, start_slot, max_number }.
@@ -1225,6 +1246,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
 
     setNameDraft(selectedLoc.name || '');
     setStackingDraft(!!selectedLoc.allow_stacking);
+    setMixFinishesDraft(!!selectedLoc.stack_mix_finishes);
+    setStackLimitDraft(selectedLoc.stack_limit != null && selectedLoc.stack_limit > 0 ? String(selectedLoc.stack_limit) : '');
     setColumnsDraft(selectedLoc.page_columns ? String(selectedLoc.page_columns) : '');
     let fixed = null;
     try { fixed = selectedLoc.fixed_slots ? JSON.parse(selectedLoc.fixed_slots) : null; } catch { /* ignore */ }
@@ -1258,6 +1281,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
       rule_type: filterDraft.length > 0 ? 'compound' : 'any',
       rule_config: filterDraft.length > 0 ? JSON.stringify({ rules: filterDraft }) : null,
       allow_stacking: stackingDraft,
+      stack_mix_finishes: stackingDraft ? !!mixFinishesDraft : false,
+      stack_limit: stackingDraft && stackLimitDraft !== '' ? Math.max(1, parseInt(stackLimitDraft, 10) || 1) : null,
       fixed_slots: fixedSlots,
     };
     if (isBinderType) fields.page_columns = columnsDraft === '' ? null : parseInt(columnsDraft, 10);
@@ -1394,6 +1419,10 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
           setColumnsDraft={setColumnsDraft}
           stackingDraft={stackingDraft}
           setStackingDraft={setStackingDraft}
+          mixFinishesDraft={mixFinishesDraft}
+          setMixFinishesDraft={setMixFinishesDraft}
+          stackLimitDraft={stackLimitDraft}
+          setStackLimitDraft={setStackLimitDraft}
           fixedDraft={fixedDraft}
           setFixedDraft={setFixedDraft}
           sortDraft={sortDraft}
@@ -1422,6 +1451,54 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
           (the recommended slot blinks in it); the compact filing bar is pinned
           at the bottom of the screen. */}
       <div className="glass-panel" style={{ padding: '0.9rem', display: (isStacked && !filingMode && mobilePane !== 'container') ? 'none' : 'flex', flexDirection: 'column', gap: '0.75rem', overflowY: 'auto' }}>
+        {storageTasks.length > 0 && (
+          <div style={{
+            padding: '0.65rem 0.75rem', borderRadius: 'var(--radius-sm)',
+            background: 'rgba(251, 191, 36, 0.1)', border: '1px solid rgba(251, 191, 36, 0.45)',
+            display: 'flex', flexDirection: 'column', gap: '0.45rem',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: '0.78rem', color: '#fbbf24' }}>
+                Binder Updates Needed ({storageTasks.length})
+              </strong>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={completeAllStorageTasks}
+                style={{ fontSize: '0.68rem', padding: '0.18rem 0.5rem', minHeight: 'unset' }}
+              >
+                Mark All Done
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', maxHeight: '180px', overflowY: 'auto' }}>
+              {storageTasks.map(task => (
+                <div
+                  key={task.id}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem',
+                    padding: '0.35rem 0.5rem', borderRadius: '4px', background: 'rgba(0,0,0,0.22)', fontSize: '0.72rem',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 700, color: 'var(--text-strong)' }}>{task.card_name}</div>
+                    <div style={{ color: 'var(--text-secondary)', fontSize: '0.68rem' }}>
+                      {task.from_label} → <strong>{task.to_label}</strong>
+                    </div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>{task.reason}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => completeStorageTask(task.id)}
+                    style={{ fontSize: '0.68rem', padding: '0.2rem 0.5rem', minHeight: 'unset', flexShrink: 0 }}
+                  >
+                    Done
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <ContainerList
           locations={locations}
           activeLocationId={activeLocationId}

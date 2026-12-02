@@ -55,8 +55,8 @@ export function pageGrid(capacity, override) {
 // pocket its position names (position = slot * 1000); one without a usable
 // position, or whose pocket is already taken, goes in the first free pocket. A
 // page holding more than its capacity grows past it rather than hiding cards.
-export function layoutPockets(cards, capacity, allowStacking = false) {
-  const pocketCards = allowStacking ? stackPocketCards(cards) : cards;
+export function layoutPockets(cards, capacity, allowStacking = false, mixFinishes = false) {
+  const pocketCards = allowStacking ? stackPocketCards(cards, { mixFinishes }) : cards;
   let maxSlotFromCards = capacity || 1;
   pocketCards.forEach(c => {
     if (c && c.position > 0) {
