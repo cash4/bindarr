@@ -1200,7 +1200,18 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
       autoScan,
       standMode,
       scanStatus,
+      showDebug: settings.showDebug,
       debugDecision,
+      debugScoped,
+      debugHashImg: debugHashImg || null,
+      debugCandidates: (debugCandidates || []).slice(0, 5).map((cd) => ({
+        name: cd.card ? getCardDisplayName(cd.card.name, addLanguage(cd.card), cd.card.printed_name) : cd.name,
+        set: cd.set,
+        number: cd.number,
+        score: cd.score ?? null,
+        inliers: cd.inliers ?? null,
+        verified: !!cd.verified,
+      })),
       confirmCard: compactCard(autoAddTargetCard),
       confirmAlternatives: (flow.autoAddAlternatives || []).slice(0, 7).map(compactCard),
       dupCard: compactCard(dupConfirmCard),
@@ -1310,6 +1321,7 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
           else if (key === 'autoAddDuplicates') settings.setAutoAddDuplicates(!!value);
           else if (key === 'aiFallback') settings.setAiFallback(!!value);
           else if (key === 'preferMainSet') settings.setPreferMainSet(!!value);
+          else if (key === 'showDebug') settings.setShowDebug(!!value);
           else if (key === 'scanDetail' && Number.isFinite(Number(value))) settings.setScanDetail(Number(value));
           else if (key === 'torch') toggleTorch();
           else if (key === 'zoom' && Number.isFinite(Number(value))) camera.changeZoom(Number(value));

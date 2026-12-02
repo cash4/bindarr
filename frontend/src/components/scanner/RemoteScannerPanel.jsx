@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, Wifi, WifiOff, Pause, Play, RefreshCw, Check, X, ArrowLeftRight, Layers, Settings, Zap, ZapOff, ZoomIn, Volume2, VolumeX } from 'lucide-react';
 import { connectScanRemote, sendRemoteCommand } from '../../utils/scanRemoteClient';
 import { openModals } from '../../utils/modalBehavior';
-import { SCAN_PROFILES } from './scanConstants';
+import { SCAN_PROFILES, SCAN_MATCH_MIN_SCORE, SCAN_MATCH_MIN_INLIERS } from './scanConstants';
 import Price from '../Price';
 
 // Tiered Web Audio chimes for newly added cards on the remote PC:
@@ -445,6 +445,10 @@ export default function RemoteScannerPanel({ onClose }) {
                     <span>Skip Promo Twins</span>
                   </label>
                 )}
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }} title="Show hashed crop, decision reason, and ranked candidate scores">
+                  <input type="checkbox" checked={!!remoteState.showDebug} onChange={(e) => setSetting('showDebug', e.target.checked)} />
+                  <span>Diagnostics</span>
+                </label>
               </div>
 
               {/* Finish pills */}
@@ -699,6 +703,64 @@ export default function RemoteScannerPanel({ onClose }) {
                 <RefreshCw size={13} />
               </button>
             </div>
+
+            {/* Hashed crop + ranked candidate scores & decision diagnostics */}
+            {mode === 'tcg' && (remoteState.debugHashImg || (remoteState.debugCandidates && remoteState.debugCandidates.length > 0) || remoteState.debugDecision) && (
+              <div style={{
+                padding: '0.55rem 0.65rem', borderRadius: '8px',
+                background: 'rgba(0,0,0,0.28)', border: '1px dashed var(--border-glass-hover)',
+                display: 'flex', gap: '0.6rem', alignItems: 'flex-start',
+              }}>
+                {remoteState.debugHashImg && (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
+                    <span style={{ fontSize: '0.62rem', color: 'var(--text-muted)' }}>Hashed crop</span>
+                    <img
+                      src={remoteState.debugHashImg}
+                      alt="Hashed crop"
+                      style={{ width: '52px', maxHeight: '76px', objectFit: 'contain', background: '#111', borderRadius: '3px', border: '1px solid var(--border-glass-hover)' }}
+                    />
+                  </div>
+                )}
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '0.16rem' }}>
+                  {remoteState.debugScoped !== null && remoteState.debugScoped !== undefined && (
+                    <span style={{ fontSize: '0.64rem', fontWeight: 700, color: remoteState.debugScoped ? 'var(--type-grass)' : 'var(--accent-red)' }}>
+                      {remoteState.debugScoped ? `Scoped: ${remoteState.debugScoped}` : 'Global catalog'}
+                    </span>
+                  )}
+                  {remoteState.debugDecision && (
+                    <span style={{
+                      fontSize: '0.68rem', fontWeight: 700,
+                      color: remoteState.debugDecision.outcome === 'auto'
+                        ? 'var(--type-grass)'
+                        : remoteState.debugDecision.outcome === 'confirm'
+                          ? 'var(--accent-yellow)'
+                          : 'var(--accent-red)',
+                    }}>
+                      {remoteState.debugDecision.reason}
+                    </span>
+                  )}
+                  <span style={{ fontSize: '0.63rem', color: 'var(--text-muted)' }}>
+                    {remoteState.debugCandidates?.[0]?.verified ? 'Top matches (inliers)' : 'Top matches (similarity)'}
+                  </span>
+                  {(!remoteState.debugCandidates || remoteState.debugCandidates.length === 0) ? (
+                    <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>No candidates</span>
+                  ) : remoteState.debugCandidates.slice(0, 5).map((cd, i) => {
+                    const pass = cd.verified
+                      ? (cd.inliers ?? 0) >= SCAN_MATCH_MIN_INLIERS
+                      : (cd.score ?? 0) >= SCAN_MATCH_MIN_SCORE;
+                    const label = cd.verified
+                      ? `${cd.inliers} inl${cd.score != null ? ` (${cd.score.toFixed(2)})` : ''}`
+                      : (cd.score != null ? cd.score.toFixed(2) : '?');
+                    return (
+                      <div key={i} style={{ fontSize: '0.69rem', color: i === 0 ? '#fff' : 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <span style={{ color: pass ? 'var(--type-grass)' : 'var(--accent-red)', fontWeight: 700 }}>{label}</span>
+                        {' '}{cd.name} <span style={{ color: 'var(--text-muted)' }}>({cd.set} #{cd.number})</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {mode === 'sports' && remoteState.captureMode === 'stack' && (
               <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.76rem', color: 'var(--text-secondary)', padding: '0.35rem 0.5rem', borderRadius: '6px', background: 'rgba(0,0,0,0.2)' }}>
