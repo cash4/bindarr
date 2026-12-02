@@ -18,7 +18,7 @@ function resolveCardPrice(card) {
   // price, and the raw price is all the card APIs quote. Only rows selected with
   // collection.market_value carry it, so a bare card_cache row is unaffected.
   if (card.market_value > 0) return card.market_value;
-  if (card.printing === 'Holofoil' && card.price_holofoil !== null && card.price_holofoil > 0) {
+  if ((card.printing === 'Holofoil' || card.printing === 'Promo') && card.price_holofoil !== null && card.price_holofoil > 0) {
     return card.price_holofoil;
   }
   if (card.printing === 'Reverse Holofoil' && card.price_reverse_holofoil !== null && card.price_reverse_holofoil > 0) {

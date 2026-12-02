@@ -71,6 +71,6 @@ export function getFoilOverlayClass(printing, game) {
   if (printing === 'Reverse Holofoil') return 'reverse-holo-shine-overlay';
   if (g === 'sports' && printing === 'Holofoil') return 'chrome-shine-overlay';
   if (CHROME_FINISH_RE.test(printing)) return 'chrome-shine-overlay';
-  if (printing === 'Holofoil' || HOLO_FINISH_RE.test(printing)) return 'holo-shine-overlay';
+  if (printing === 'Holofoil' || printing === 'Promo' || HOLO_FINISH_RE.test(printing)) return 'holo-shine-overlay';
   return null;
 }

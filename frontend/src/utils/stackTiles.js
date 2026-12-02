@@ -47,8 +47,8 @@ export function stackCollectionRows(rows, { byCondition = false, byPrinting = fa
 
 const FINISH_PRIORITY = {
   normal: 0, base: 0, unlimited: 0, nonfoil: 0,
-  insert: 10, promo: 12, 'reverse holofoil': 20,
-  holofoil: 30, foil: 30, chrome: 32, prizm: 34,
+  insert: 10, 'reverse holofoil': 20,
+  holofoil: 30, foil: 30, chrome: 32, prizm: 34, promo: 35,
   refractor: 38, 'etched foil': 40, 'borderless foil': 42,
   '1st edition': 44, numbered: 46, enchanted: 48, 'starlight / qcr': 48,
   relic: 50, auto: 55,
