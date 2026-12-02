@@ -2,7 +2,7 @@
 // split a price, add to a deck, link to a sealed unit.
 const db = require('../../db');
 const languages = require('../../utils/languages');
-const { rebalanceCompartments } = require('../../utils/compartmentSort');
+const { rebalanceCompartments, applyEvictionAndTask } = require('../../utils/compartmentSort');
 const { placeCopies } = require('../../utils/collectionHelpers');
 const { validateDeckAddition } = require('../../utils/deckRules');
 const { syncDeckAllocation } = require('../../utils/deckAllocation');
@@ -403,8 +403,12 @@ async function bulkAction(req, res) {
     // not at all.
     const outcome = await db.withTransaction(async () => {
       const entries = await selectOwned(
-        `SELECT c.id, c.card_id, c.printing, c.language, c.favorite, c.added_at, c.location_id, c.compartment_id, c.position
-           FROM collection c WHERE c.id IN (%IDS%) AND c.user_id = ?`,
+        `SELECT c.id, c.card_id, c.printing, c.language, c.favorite, c.added_at, c.location_id, c.compartment_id, c.position,
+                cc.name AS card_name, l.name AS location_name
+           FROM collection c
+           LEFT JOIN card_cache cc ON cc.id = c.card_id
+           LEFT JOIN locations l ON l.id = c.location_id
+          WHERE c.id IN (%IDS%) AND c.user_id = ?`,
         ids, req.user.id
       );
       const byId = new Map(entries.map(e => [e.id, e]));
@@ -417,6 +421,15 @@ async function bulkAction(req, res) {
           .filter(e => e.location_id || e.compartment_id)
           .map(e => ({ entry_id: e.id, location_id: e.location_id, compartment_id: e.compartment_id, position: e.position }));
         await updateOwned('location_id = NULL, compartment_id = NULL, position = 0', [], ordered.map(e => e.id), req.user.id);
+        for (const e of ordered) {
+          if (e.location_id) {
+            await db.run(
+              `INSERT INTO storage_tasks (user_id, card_id, entry_id, card_name, from_location_id, from_label, to_location_id, to_label, reason)
+               VALUES (?, ?, ?, ?, ?, ?, NULL, 'Unsorted', 'Removed from container')`,
+              [req.user.id, e.card_id, e.id, e.card_name || e.card_id || 'Card', e.location_id, e.location_name || 'Previous container']
+            );
+          }
+        }
         return { moved: ordered.length, noRoom: 0, refused: 0, previous };
       }
 
@@ -426,6 +439,8 @@ async function bulkAction(req, res) {
         copies: ordered.map(e => ({ card_id: e.card_id, printing: e.printing, language: e.language, favorite: e.favorite, added_at: e.added_at, entry_id: e.id })),
       });
       const moves = new Map();
+      const evictions = [];
+      const containerMoves = [];
       let noRoom = 0;
       let refused = 0;
       ordered.forEach((entry, i) => {
@@ -436,6 +451,11 @@ async function bulkAction(req, res) {
         if (place.full) { noRoom++; return; }
         if (place.rejected) { refused++; return; }
         moves.set(entry.id, place);
+        if (place.evictedPlacement) evictions.push(place.evictedPlacement);
+        const destLocId = place.compartment_id ? (place.location_id ?? locationId) : null;
+        if (entry.location_id && destLocId !== entry.location_id) {
+          containerMoves.push({ entry, destLocId, destLabel: place.label || 'Another container' });
+        }
       });
       for (const [field, pick] of [
         ['location_id', p => (p.compartment_id ? (p.location_id ?? locationId) : null)],
@@ -443,6 +463,25 @@ async function bulkAction(req, res) {
         ['position', p => p.position],
       ]) {
         await updateEach(field, new Map([...moves].map(([id, p]) => [id, pick(p)])), req.user.id);
+      }
+      for (const ev of evictions) {
+        await applyEvictionAndTask(db, req.user.id, ev);
+      }
+      for (const cm of containerMoves) {
+        await db.run(
+          `INSERT INTO storage_tasks (user_id, card_id, entry_id, card_name, from_location_id, from_label, to_location_id, to_label, reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Moved between containers')`,
+          [
+            req.user.id,
+            cm.entry.card_id,
+            cm.entry.id,
+            cm.entry.card_name || cm.entry.card_id || 'Card',
+            cm.entry.location_id,
+            cm.entry.location_name || 'Previous container',
+            cm.destLocId,
+            cm.destLabel,
+          ]
+        );
       }
       if (plan) await rebalanceCompartments(db, plan.touched());
       return { moved: moves.size, noRoom, refused };

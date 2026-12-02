@@ -1268,7 +1268,23 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
             <option value="unassign">{t('bulk.unassignedPile')}</option>
             {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
           </select>
-          <button className="btn btn-primary" style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }} disabled={!bulkMoveTarget || !selectedIds.size} onClick={() => runBulk('move', bulkMoveTarget === 'unassign' ? null : bulkMoveTarget)}>{t('bulk.applyMove')}</button>
+          <button
+            className="btn btn-primary"
+            style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }}
+            disabled={!bulkMoveTarget || !selectedIds.size}
+            onClick={() => {
+              const target = bulkMoveTarget === 'unassign' ? null : bulkMoveTarget;
+              const targetId = target ? parseInt(target, 10) : null;
+              const alreadyStored = collection.filter(c => selectedIds.has(c.entry_id) && c.location_id && c.location_id !== targetId);
+              if (alreadyStored.length > 0) {
+                const targetName = targetId ? (locations.find(l => l.id === targetId)?.name || 'the target container') : 'Unsorted';
+                if (!window.confirm(`Move ${alreadyStored.length} card(s) out of their current container(s) to "${targetName}"?\n\nPhysical move tasks will be added to Storage.`)) {
+                  return;
+                }
+              }
+              runBulk('move', target);
+            }}
+          >{t('bulk.applyMove')}</button>
           <BarDivider />
           <AddToDeckSelect
             onAdd={(id) => runBulk('add_to_deck', id)}

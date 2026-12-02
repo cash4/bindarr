@@ -7,7 +7,7 @@ const cardApi = require('../../utils/cardApi');
 const games = require('../../utils/games');
 const { searchLimiter } = require('../../middleware/auth');
 const { resolveCardPrice, parseCardRow, recordPrice } = require('../../utils/priceHelpers');
-const { compartmentLabel, rebalanceCompartmentByScheme } = require('../../utils/compartmentSort');
+const { compartmentLabel, rebalanceCompartmentByScheme, applyEvictionAndTask } = require('../../utils/compartmentSort');
 const { checkedOutAllocation, resolveCompartmentAndPosition, describePlacement, reconcileIdenticalRows, setTileQuantity, tileMembers, ownedLocation, ownedCompartment } = require('../../utils/collectionHelpers');
 const { readQuantity } = require('../../utils/requestBounds');
 const { trashEntries } = require('../../utils/collectionTrash');
@@ -553,6 +553,8 @@ async function updateEntry(req, res) {
       let finalPosition = row.position;
       let resolvedFull = false;
       let resolvedRejected = false;
+      let resolvedLabel = null;
+      let resolvedEviction = null;
 
       if (isMoving) {
         if (location_id === null || location_id === '') {
@@ -578,6 +580,8 @@ async function updateEntry(req, res) {
             finalLocationId = resolved.compartment_id ? (resolved.location_id ?? location_id) : null;
             finalPosition = resolved.position;
             resolvedRejected = !!resolved.rejected;
+            resolvedLabel = resolved.label || null;
+            resolvedEviction = resolved.evictedPlacement || null;
           }
         }
       } else if (compartment_id !== undefined) {
@@ -672,6 +676,31 @@ async function updateEntry(req, res) {
       if (isMoving && row.compartment_id && row.compartment_id !== finalCompartmentId) {
         const oldLoc = await db.get(`SELECT sort_order, foil_sorting FROM locations WHERE id = ? AND user_id = ?`, [row.location_id, req.user.id]);
         if (oldLoc) await rebalanceCompartmentByScheme(db, row.compartment_id, oldLoc.sort_order, oldLoc.foil_sorting);
+      }
+      if (resolvedEviction) {
+        await applyEvictionAndTask(db, req.user.id, resolvedEviction);
+      }
+      // Container-to-container (or container -> Unsorted) move: record a real-life
+      // physical move reminder task so binders never drift from Bindarr.
+      if (isMoving && row.location_id && finalLocationId !== row.location_id) {
+        const oldLoc = await db.get(`SELECT name FROM locations WHERE id = ? AND user_id = ?`, [row.location_id, req.user.id]);
+        const newLoc = finalLocationId ? await db.get(`SELECT name FROM locations WHERE id = ? AND user_id = ?`, [finalLocationId, req.user.id]) : null;
+        const cardRow = await db.get(`SELECT name FROM card_cache WHERE id = ?`, [row.card_id]);
+        await db.run(
+          `INSERT INTO storage_tasks (user_id, card_id, entry_id, card_name, from_location_id, from_label, to_location_id, to_label, reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            req.user.id,
+            row.card_id,
+            row.id,
+            cardRow?.name || row.card_id || 'Card',
+            row.location_id,
+            oldLoc?.name || 'Previous container',
+            finalLocationId || null,
+            resolvedLabel || newLoc?.name || 'Unsorted',
+            'Moved between containers',
+          ]
+        );
       }
       // Same slot, new set and number: a binder sorted by set has to re-sort around it.
       if (swappedCard) {

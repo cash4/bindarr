@@ -4,6 +4,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { GripVertical, X, Plus } from 'lucide-react';
 import { LANGUAGE_NAMES } from '../utils/languages';
 import { useT } from '../utils/i18n';
+import SearchableSelect from './SearchableSelect';
 
 // Sortable item wrapper
 function SortableItem({ id, children }) {
@@ -402,15 +403,26 @@ export function FilterBuilder({ value, onChange, setsList = [], fieldOptions = {
               // show on click. datalist only surfaced on typing (looked empty).
               // contains/numeric operators keep free text + datalist suggestions.
               options.length > 0 && rule.operator === 'equals' ? (
-                <select
-                  className="select-control"
-                  style={{ flex: 1, minWidth: '100px', padding: '0.2rem' }}
-                  value={rule.value || ''}
-                  onChange={(e) => updateRule(rule.id, { value: e.target.value })}
-                >
-                  <option value="">{t('filter.selectValue')}</option>
-                  {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                </select>
+                options.length > 10 || rule.field === 'set_id' || rule.field === 'set_name' ? (
+                  <SearchableSelect
+                    options={options}
+                    value={rule.value || ''}
+                    onChange={(val) => updateRule(rule.id, { value: val })}
+                    placeholder={t('filter.selectValue')}
+                    searchPlaceholder={rule.field === 'set_id' || rule.field === 'set_name' ? 'Search set name or code (e.g. SSP, sv08)…' : 'Search…'}
+                    style={{ minWidth: '140px' }}
+                  />
+                ) : (
+                  <select
+                    className="select-control"
+                    style={{ flex: 1, minWidth: '100px', padding: '0.2rem' }}
+                    value={rule.value || ''}
+                    onChange={(e) => updateRule(rule.id, { value: e.target.value })}
+                  >
+                    <option value="">{t('filter.selectValue')}</option>
+                    {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                  </select>
+                )
               ) : (
                 <>
                   <input

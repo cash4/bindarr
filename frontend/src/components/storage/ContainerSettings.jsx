@@ -1,6 +1,7 @@
 import { Plus, X } from 'lucide-react';
 import { SortBuilder, FilterBuilder } from '../SortFilterBuilder';
 import PageColumnsSelect from '../PageColumnsSelect';
+import SearchableSelect from '../SearchableSelect';
 import Modal from '../Modal';
 import { useT } from '../../utils/i18n';
 import { fillParts } from '../../utils/translate';
@@ -196,14 +197,27 @@ export default function ContainerSettingsModal({
                     <div key={i} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 4.5rem 4.5rem auto', gap: '0.35rem', alignItems: 'end' }}>
                       <label style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem', fontSize: '0.65rem', color: 'var(--text-secondary)', minWidth: 0 }}>
                         {t('loc.fixedSlotsSet')}
-                        <select className="select-control" value={row.set_id} onChange={(e) => update({ set_id: e.target.value })} style={{ fontSize: '0.75rem', padding: '0.3rem' }}>
-                          <option value="">—</option>
-                          {/* A saved set the catalogue no longer lists still shows, rather than reading as unset. */}
-                          {row.set_id && !setsList.some(s => s.id === row.set_id) && <option value={row.set_id}>{row.set_id}</option>}
-                          {setsList
-                            .filter(s => !selectedLoc.game || selectedLoc.game === 'any' || s.game === selectedLoc.game || s.id === row.set_id)
-                            .map(s => <option key={s.id} value={s.id}>{s.name} ({s.ptcgo_code || s.id})</option>)}
-                        </select>
+                        <SearchableSelect
+                          value={row.set_id}
+                          onChange={(val) => update({ set_id: val })}
+                          placeholder="—"
+                          searchPlaceholder="Search set name or code (e.g. SSP, sv08)…"
+                          style={{ fontSize: '0.75rem' }}
+                          options={[
+                            ...(row.set_id && !setsList.some(s => s.id === row.set_id) ? [{ value: row.set_id, label: row.set_id }] : []),
+                            ...setsList
+                              .filter(s => !selectedLoc.game || selectedLoc.game === 'any' || s.game === selectedLoc.game || s.id === row.set_id)
+                              .map(s => {
+                                const code = s.game === 'mtg' ? String(s.id).replace(/^mtg-/, '') : s.id;
+                                const ptcgo = s.ptcgo_code && s.ptcgo_code.toLowerCase() !== String(code).toLowerCase() ? ` / ${s.ptcgo_code.toUpperCase()}` : '';
+                                return {
+                                  value: s.id,
+                                  label: `${s.name} (${code}${ptcgo})`,
+                                  search: `${s.name} ${s.id} ${code} ${s.ptcgo_code || ''}`,
+                                };
+                              }),
+                          ]}
+                        />
                       </label>
                       <label style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem', fontSize: '0.65rem', color: 'var(--text-secondary)' }}>
                         {t('loc.fixedSlotsStart')}

@@ -240,6 +240,14 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
   const handleSave = async (e) => {
     e.preventDefault();
     if (!targetEntryId) return;
+    const nextLocId = locationId ? parseInt(locationId, 10) : null;
+    if (card.location_id && nextLocId !== card.location_id) {
+      const fromName = locations.find(l => l.id === card.location_id)?.name || card.location_name || 'its current container';
+      const toName = nextLocId ? (locations.find(l => l.id === nextLocId)?.name || 'another container') : 'Unsorted';
+      if (!window.confirm(`Move "${card.name}" out of "${fromName}" to "${toName}"?\n\nA physical move task will be added to Storage.`)) {
+        return;
+      }
+    }
     const qNum = Math.max(1, parseInt(q, 10) || 1);
     // Only when the field was changed to a whole date and time: it shows minutes,
     // so sending it back untouched would drop the seconds of every card saved.

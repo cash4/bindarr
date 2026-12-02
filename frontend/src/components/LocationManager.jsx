@@ -121,6 +121,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
   const [compRuleDraft, setCompRuleDraft] = useState([]);
 
   const [unsortedSearch, setUnsortedSearch] = useState('');
+  const [unsortedGame, setUnsortedGame] = useState('');
+  const [unsortedSet, setUnsortedSet] = useState('');
   const [unsortedSort, setUnsortedSort] = useState('scanned-desc');
   const [unsortedViewMode, setUnsortedViewMode] = useState('grid'); // 'grid' | 'detail'
   // Per kind of container: 'layout' is a box's coverflow or a binder's page
@@ -563,13 +565,49 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
     }
   }, [locations, selectedLocationId, activeLocationId, focusEntryId, mobilePane]);
 
+  const allUnsorted = useMemo(() => allCards.filter(c => !c.location_id), [allCards]);
+  const unsortedGames = useMemo(
+    () => Array.from(new Set(allUnsorted.map(c => c.game || 'pokemon'))).sort(),
+    [allUnsorted]
+  );
+  const unsortedSetOptions = useMemo(() => {
+    const byId = new Map();
+    for (const s of (setsList || [])) {
+      if (!s?.id) continue;
+      const bare = s.game === 'mtg' ? String(s.id).replace(/^mtg-/, '') : String(s.id);
+      byId.set(bare.toLowerCase(), s);
+      byId.set(String(s.id).toLowerCase(), s);
+    }
+    const seen = new Map();
+    for (const c of allUnsorted) {
+      if (unsortedGame && (c.game || 'pokemon') !== unsortedGame) continue;
+      const sid = c.set_id || c.set_name || '';
+      if (!sid || seen.has(sid)) continue;
+      const meta = byId.get(String(sid).toLowerCase());
+      const name = c.set_name || meta?.name || sid;
+      const ptcgo = meta?.ptcgo_code && meta.ptcgo_code.toLowerCase() !== String(sid).toLowerCase() ? ` / ${meta.ptcgo_code.toUpperCase()}` : '';
+      seen.set(sid, {
+        value: sid,
+        label: name !== sid ? `${name} (${sid}${ptcgo})` : sid,
+        search: `${name} ${sid} ${meta?.ptcgo_code || ''}`,
+      });
+    }
+    return Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [allUnsorted, unsortedGame, setsList]);
+
   const unsortedCards = useMemo(() => {
-    let cards = allCards.filter(c => !c.location_id && (
-      c.name.toLowerCase().includes(unsortedSearch.toLowerCase()) ||
-      (c.set_name || '').toLowerCase().includes(unsortedSearch.toLowerCase())
-    ));
+    const q = unsortedSearch.trim().toLowerCase();
+    let cards = allUnsorted.filter(c => {
+      if (unsortedGame && (c.game || 'pokemon') !== unsortedGame) return false;
+      if (unsortedSet && (c.set_id || c.set_name || '') !== unsortedSet) return false;
+      if (!q) return true;
+      return (c.name || '').toLowerCase().includes(q)
+        || (c.set_name || '').toLowerCase().includes(q)
+        || (c.set_id || '').toLowerCase().includes(q)
+        || String(c.number || '').toLowerCase().includes(q);
+    });
     return sortCardsByOrder([...cards], unsortedSort, selectedLoc?.foil_sorting, setsList);
-  }, [allCards, unsortedSearch, unsortedSort, selectedLoc, setsList]);
+  }, [allUnsorted, unsortedSearch, unsortedGame, unsortedSet, unsortedSort, selectedLoc, setsList]);
   // For locating a card the windowed queue has not mounted (see the focus effect).
   const unsortedGridRef = useRef(null);
   const unsortedCardsRef = useRef(unsortedCards);
@@ -1687,6 +1725,12 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
             unsortedGridRef={unsortedGridRef}
             unsortedSearch={unsortedSearch}
             setUnsortedSearch={setUnsortedSearch}
+            unsortedGame={unsortedGame}
+            setUnsortedGame={(g) => { setUnsortedGame(g); setUnsortedSet(''); }}
+            unsortedGames={unsortedGames}
+            unsortedSet={unsortedSet}
+            setUnsortedSet={setUnsortedSet}
+            unsortedSetOptions={unsortedSetOptions}
             unsortedSort={unsortedSort}
             setUnsortedSort={setUnsortedSort}
             unsortedViewMode={unsortedViewMode}

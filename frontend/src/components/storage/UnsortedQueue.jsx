@@ -6,6 +6,8 @@ import { conditionLabel } from '../../utils/cardOptions';
 import { displayName } from '../../utils/languages';
 import CardImage from '../CardImage';
 import VirtualGrid from '../VirtualGrid';
+import SearchableSelect from '../SearchableSelect';
+import { gameLabel } from '../../utils/games';
 import { useT } from '../../utils/i18n';
 
 // An Unsorted-queue card that can be dragged into a binder pocket. Split in two
@@ -63,6 +65,7 @@ function UnsortedDropZone({ enabled, children }) {
 export default function UnsortedQueue({
   unsortedCards, locations, activeLocationId, focusEntryId, unsortedGridRef,
   unsortedSearch, setUnsortedSearch, unsortedSort, setUnsortedSort, unsortedViewMode, setUnsortedViewMode,
+  unsortedGame = '', setUnsortedGame, unsortedGames = [], unsortedSet = '', setUnsortedSet, unsortedSetOptions = [],
   unsortedSelectMode, setUnsortedSelectMode, exitUnsortedSelectMode, unsortedSelectedIds, setUnsortedSelectedIds,
   clearUnsortedSelection, unsortedPressHandlers, runUnsortedBulk, unsortedBulkLocation, setUnsortedBulkLocation,
   activateUnsortedCard, startFilingMode, handleApplyAll, moveMode, pickedEntryId, dndEnabled,
@@ -171,6 +174,32 @@ export default function UnsortedQueue({
           <option value="set-number">{t('loc.sortSetNumber')}</option>
         </select>
       </div>
+
+      {(unsortedGames.length > 1 || unsortedSetOptions.length > 1) && (
+        <div style={{ display: 'grid', gridTemplateColumns: unsortedGames.length > 1 ? '110px 1fr' : '1fr', gap: '0.4rem', alignItems: 'center' }}>
+          {unsortedGames.length > 1 && setUnsortedGame && (
+            <select
+              className="select-control"
+              value={unsortedGame}
+              onChange={(e) => setUnsortedGame(e.target.value)}
+              style={{ fontSize: '0.72rem', padding: '0.28rem 0.45rem' }}
+            >
+              <option value="">All Games</option>
+              {unsortedGames.map(g => <option key={g} value={g}>{gameLabel(g)}</option>)}
+            </select>
+          )}
+          {unsortedSetOptions.length > 0 && setUnsortedSet && (
+            <SearchableSelect
+              options={unsortedSetOptions}
+              value={unsortedSet}
+              onChange={setUnsortedSet}
+              placeholder="All Sets"
+              searchPlaceholder="Filter sets (name or code)…"
+              style={{ fontSize: '0.72rem' }}
+            />
+          )}
+        </div>
+      )}
 
       {unsortedCards.length > 0 && !unsortedSelectMode && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
