@@ -28,6 +28,7 @@ import ContainerSettingsModal, { CompartmentRulesModal, CapacitySyncModal } from
 import BinderViewPanel, { BinderPageNav } from './storage/BinderViewPanel';
 import BoxViewPanel from './storage/BoxViewPanel';
 import UnsortedQueue from './storage/UnsortedQueue';
+import CreateDeckFromContainerModal from './storage/CreateDeckFromContainerModal';
 import { FilingGuidePanel, FilingBar } from './storage/FilingGuide';
 
 // Only opened from a binder's page bar, so it is its own chunk, not Storage's.
@@ -72,6 +73,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
 
 
   const [showCreate, setShowCreate] = useState(false);
+  const [deckFromCards, setDeckFromCards] = useState(null); // array of cards to turn into a new deck
 
   const [capacityUpdatePending, setCapacityUpdatePending] = useState(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
@@ -1481,6 +1483,19 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
         />
       )}
 
+      {deckFromCards && (
+        <CreateDeckFromContainerModal
+          location={selectedLoc}
+          cards={deckFromCards}
+          onClose={() => setDeckFromCards(null)}
+          onCreated={() => {
+            storage.exitSelectMode();
+            onUpdate && onUpdate();
+          }}
+          showToast={showToast}
+        />
+      )}
+
       {rulesComp && (
         <CompartmentRulesModal
           rulesComp={rulesComp}
@@ -1632,6 +1647,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
           startResort={startResort}
           openContainerSettings={openContainerSettings}
           handleDeleteLocation={handleDeleteLocation}
+          onCreateDeckFromCards={(cards) => setDeckFromCards(cards)}
         />
 
         {!selectedLoc ? (

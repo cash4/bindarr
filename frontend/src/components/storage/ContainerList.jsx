@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react';
-import { Plus, Minus, Trash2, MoreVertical, Settings, RefreshCw, Lock, LayoutGrid, Upload, BookOpen, GalleryHorizontal } from 'lucide-react';
+import { Plus, Minus, Trash2, MoreVertical, Settings, RefreshCw, Lock, LayoutGrid, Upload, BookOpen, GalleryHorizontal, Layers } from 'lucide-react';
 import { useT } from '../../utils/i18n';
 import { containerTypeKey } from '../../utils/cardOptions';
 
@@ -12,7 +12,7 @@ export default function ContainerList({
   isBinderType, isCustom, filingMode, moveMode, setMoveMode, setPickedEntryId,
   containerViewMode, setContainerViewMode, viewMode, containerCardScale, setContainerCardScale, storage,
   setShowCreate, handleContainerImportFile, handleToggleContainerLock, handleAddCompartment, handleRemoveCompartment,
-  startResort, openContainerSettings, handleDeleteLocation,
+  startResort, openContainerSettings, handleDeleteLocation, onCreateDeckFromCards,
 }) {
   const { t } = useT();
   const containerImportInput = useRef(null);
@@ -128,6 +128,17 @@ export default function ContainerList({
               {t(moveMode ? 'loc.doneArranging' : 'loc.arrange')}
             </button>
           )}
+          {onCreateDeckFromCards && selectedLoc.type === 'Deck Box' && cardsInActiveLocation.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onCreateDeckFromCards(cardsInActiveLocation)}
+              style={{ fontSize: '0.7rem', padding: '0.3rem 0.6rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+              title="Create a new deck in Deck Builder with all cards in this Deck Box"
+            >
+              <Layers size={13} /> Create Deck
+            </button>
+          )}
           <div className="kebab-menu">
             <button
               type="button"
@@ -154,6 +165,15 @@ export default function ContainerList({
                 <button className="kebab-item" onClick={() => { setShowKebabMenu(false); startResort(); }} disabled={!!selectedLoc.locked || (selectedLoc.total_cards || 0) === 0}>
                   <RefreshCw size={14} /> {t('loc.resortContainer')}
                 </button>
+                {onCreateDeckFromCards && (
+                  <button
+                    className="kebab-item"
+                    disabled={cardsInActiveLocation.length === 0}
+                    onClick={() => { setShowKebabMenu(false); onCreateDeckFromCards(cardsInActiveLocation); }}
+                  >
+                    <Layers size={14} /> Create Deck from Container
+                  </button>
+                )}
                 <button className="kebab-item" onClick={() => { setShowKebabMenu(false); handleToggleContainerLock(); }} title={t('loc.lockKebabHint')}>
                   <Lock size={14} /> {t(selectedLoc.locked ? 'loc.unlockContainer' : 'loc.lockContainer')}
                 </button>
@@ -187,6 +207,20 @@ export default function ContainerList({
           >
             {t('loc.removeFromStorage')}
           </button>
+          {onCreateDeckFromCards && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: '0.68rem', padding: '0.25rem 0.6rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+              disabled={!storage.selectedIds.size}
+              onClick={() => {
+                const picked = cardsInActiveLocation.filter(c => storage.selectedIds.has(c.entry_id));
+                if (picked.length) onCreateDeckFromCards(picked);
+              }}
+            >
+              <Layers size={12} /> Create Deck
+            </button>
+          )}
           <button
             className="btn btn-danger"
             style={{ fontSize: '0.68rem', padding: '0.25rem 0.6rem' }}
