@@ -135,6 +135,8 @@ async function sendExport(req, res, entryIds = null) {
         l.stack_limit as location_stack_limit,
         l.fixed_slots as location_fixed_slots,
         l.overflow_target as location_overflow_target,
+        l.page_columns as location_page_columns,
+        c.location_id as _location_id,
         cp.idx as compartment_idx,
         cp.label as compartment_label,
         cp.capacity as compartment_capacity,
@@ -149,6 +151,18 @@ async function sendExport(req, res, entryIds = null) {
     `;
     const raw = await db.all(query, entryIds ? [JSON.stringify(entryIds), req.user.id] : [req.user.id]);
     const isJson = format.toLowerCase() === 'json';
+    const compStatsByLoc = new Map();
+    if (isJson) {
+      const stats = await db.all(
+        `SELECT cp.location_id, COUNT(*) as cnt, MAX(cp.capacity) as cap
+         FROM compartments cp
+         JOIN locations l ON l.id = cp.location_id
+         WHERE l.user_id = ?
+         GROUP BY cp.location_id`,
+        [req.user.id]
+      );
+      for (const s of stats) compStatsByLoc.set(s.location_id, { count: s.cnt, capacity: s.cap });
+    }
     // market_price used to be cc.price_trend flat, which exported the wrong number
     // for every foil, every 1st Edition and every slab — the same three cases
     // resolveCardPrice exists to get right. An export that disagrees with the
@@ -160,37 +174,42 @@ async function sendExport(req, res, entryIds = null) {
       price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition,
       location_game, location_sort_order, location_foil_sorting, location_rule_type, location_rule_config,
       location_allow_stacking, location_stack_mix_finishes, location_stack_limit, location_fixed_slots,
-      location_overflow_target, compartment_capacity,
+      location_overflow_target, location_page_columns, _location_id, compartment_capacity,
       ...keep
-    }) => ({
-      ...keep,
-      market_price: resolveCardPrice({ price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition, ...keep }),
-      // The two sub-location columns the exporters read. They used to be selected
-      // straight off the collection table as sub_location_1/2 — columns db.js has
-      // DROPPED the table to remove, so every export answered
-      // "no such column: c.sub_location_1" and 500'd. Rebuilt from the compartment
-      // the card actually lives in, the same way the collection view labels it.
-      sub_location_1: keep.compartment_idx == null
-        ? ''
-        : (keep.compartment_label || `${isBinderType(keep.location_type) ? 'Page' : 'Row'} ${keep.compartment_idx}`),
-      sub_location_2: keep.position >= 1000 ? String(Math.floor(keep.position / 1000)) : '',
-      ...(isJson && keep.location_name ? {
-        location_config: {
-          type: keep.location_type || 'Binder',
-          game: location_game || 'all',
-          sort_order: location_sort_order || 'custom',
-          foil_sorting: location_foil_sorting || 'together',
-          rule_type: location_rule_type || 'none',
-          rule_config: location_rule_config || null,
-          allow_stacking: location_allow_stacking ? 1 : 0,
-          stack_mix_finishes: location_stack_mix_finishes ? 1 : 0,
-          stack_limit: location_stack_limit || null,
-          fixed_slots: location_fixed_slots || null,
-          overflow_target: location_overflow_target || 'unsorted',
-          compartment_capacity: compartment_capacity || null,
-        }
-      } : {}),
-    }));
+    }) => {
+      const compStats = _location_id ? compStatsByLoc.get(_location_id) : null;
+      return {
+        ...keep,
+        market_price: resolveCardPrice({ price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition, ...keep }),
+        // The two sub-location columns the exporters read. They used to be selected
+        // straight off the collection table as sub_location_1/2 — columns db.js has
+        // DROPPED the table to remove, so every export answered
+        // "no such column: c.sub_location_1" and 500'd. Rebuilt from the compartment
+        // the card actually lives in, the same way the collection view labels it.
+        sub_location_1: keep.compartment_idx == null
+          ? ''
+          : (keep.compartment_label || `${isBinderType(keep.location_type) ? 'Page' : 'Row'} ${keep.compartment_idx}`),
+        sub_location_2: keep.position >= 1000 ? String(Math.floor(keep.position / 1000)) : '',
+        ...(isJson && keep.location_name ? {
+          location_config: {
+            type: keep.location_type || 'Binder',
+            game: location_game || 'all',
+            sort_order: location_sort_order || 'custom',
+            foil_sorting: location_foil_sorting || 'together',
+            rule_type: location_rule_type || 'none',
+            rule_config: location_rule_config || null,
+            allow_stacking: location_allow_stacking ? 1 : 0,
+            stack_mix_finishes: location_stack_mix_finishes ? 1 : 0,
+            stack_limit: location_stack_limit || null,
+            fixed_slots: location_fixed_slots || null,
+            overflow_target: location_overflow_target || 'unsorted',
+            page_columns: location_page_columns || null,
+            compartment_count: compStats?.count || null,
+            compartment_capacity: compStats?.capacity || compartment_capacity || null,
+          }
+        } : {}),
+      };
+    });
 
     if (isJson) {
       res.setHeader('Content-Type', 'application/json');
@@ -617,8 +636,8 @@ router.post('/import', importLimiter, async (req, res) => {
             const created = await db.run(
               `INSERT INTO locations (
                  name, type, game, sort_order, foil_sorting, rule_type, rule_config,
-                 allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, overflow_target, user_id
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 allow_stacking, stack_mix_finishes, stack_limit, fixed_slots, overflow_target, page_columns, user_id
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 meta.name,
                 locType,
@@ -632,13 +651,17 @@ router.post('/import', importLimiter, async (req, res) => {
                 (cfg && cfg.stack_limit) || null,
                 (cfg && cfg.fixed_slots) || null,
                 (cfg && cfg.overflow_target) || 'unsorted',
+                (cfg && Number(cfg.page_columns) > 0) ? Number(cfg.page_columns) : null,
                 req.user.id,
               ]
             );
             const newLocId = created.lastID;
             const plan = defaultCompartmentPlan(locType);
             const cap = (cfg && Number(cfg.compartment_capacity) > 0) ? Number(cfg.compartment_capacity) : plan.capacity;
-            for (let idx = 1; idx <= plan.count; idx++) {
+            const compCount = (cfg && Number(cfg.compartment_count) > 0)
+              ? Math.min(200, Math.floor(Number(cfg.compartment_count)))
+              : plan.count;
+            for (let idx = 1; idx <= compCount; idx++) {
               await db.run(
                 `INSERT INTO compartments (location_id, idx, capacity) VALUES (?, ?, ?)`,
                 [newLocId, idx, cap]

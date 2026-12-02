@@ -12,18 +12,20 @@ export default function ExportShownButton({ entryIds, showToast, style, disabled
   const { t } = useT();
   const [busy, setBusy] = useState(false);
 
-  const run = async () => {
+  const run = async (format = 'csv') => {
     const ids = typeof entryIds === 'function' ? entryIds() : entryIds;
     if (!ids || ids.length === 0) { showToast && showToast(t('lists.exportNothing')); return; }
     setBusy(true);
     try {
-      const res = await fetch('/api/export', {
+      const url = format === 'json' ? '/api/export?format=json' : '/api/export';
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entry_ids: ids }),
       });
       if (!res.ok) { showToast && showToast(t('settings.errExport')); return; }
-      await saveFile(await res.blob(), 'bindarr_collection_filtered.csv');
+      const ext = format === 'json' ? 'json' : 'csv';
+      await saveFile(await res.blob(), `bindarr_collection_filtered.${ext}`);
     } catch (err) {
       console.error(err);
       showToast && showToast(t('settings.errExportGeneric'));
@@ -32,10 +34,15 @@ export default function ExportShownButton({ entryIds, showToast, style, disabled
     }
   };
 
+  const btnStyle = { fontSize: '0.72rem', padding: '0.3rem 0.6rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', ...style };
   return (
-    <button type="button" className="btn btn-secondary" onClick={run} disabled={busy || disabled} title={t('lists.exportShownHint')}
-      style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', ...style }}>
-      <Download size={13} /> {t('lists.exportShown')}
-    </button>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+      <button type="button" className="btn btn-secondary" onClick={() => run('csv')} disabled={busy || disabled} title={t('lists.exportShownHint')} style={btnStyle}>
+        <Download size={13} /> {t('lists.exportShown')} (CSV)
+      </button>
+      <button type="button" className="btn btn-secondary" onClick={() => run('json')} disabled={busy || disabled} title="Export shown cards as JSON (includes container rules & layout)" style={btnStyle}>
+        <Download size={13} /> JSON
+      </button>
+    </span>
   );
 }
