@@ -1,11 +1,35 @@
-import { useState } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import CompartmentView, { FocusedCardInfo } from '../CompartmentView';
 import SlotExplodeModal from './SlotExplodeModal';
+import MissingCardModal from './MissingCardModal';
 import { binderSpread } from '../../utils/cardOptions';
 import { displayName } from '../../utils/languages';
 import { stackPocketCards } from '../../utils/stackTiles';
 import { useT } from '../../utils/i18n';
+
+function parseFixedSlotRanges(stored) {
+  if (!stored) return null;
+  let list = stored;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch { return null; }
+  }
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const sorted = list
+    .map(e => ({
+      set_id: String(e?.set_id || '').trim(),
+      start_slot: Number(e?.start_slot) || 1,
+      max_number: e?.max_number ? Number(e.max_number) : null,
+    }))
+    .filter(e => e.set_id)
+    .sort((a, b) => a.start_slot - b.start_slot);
+  return sorted.map((e, i) => ({
+    ...e,
+    end: e.max_number
+      ? e.start_slot + e.max_number - 1
+      : (sorted[i + 1] ? sorted[i + 1].start_slot - 1 : Infinity),
+  }));
+}
 
 // A binder's page layout: the page navigator above it (with the artwork
 // button), and the open page or spread with the focused card's details below.
@@ -84,10 +108,76 @@ export default function BinderViewPanel({
   setInspectorCard, handleDeleteCard, handleMoveCard,
   currentRecSpot, recCard, focusEntryId, storage,
   moveMode, pickedEntryId, handlePickCard, handlePlaceSlot, dndEnabled,
-  binderActiveEntryId, setBinderActiveEntryId, artByPage,
+  binderActiveEntryId, setBinderActiveEntryId, artByPage, showToast, onCardAdded,
 }) {
   const { t } = useT();
   const [explodedStack, setExplodedStack] = useState(null);
+  const [missingModal, setMissingModal] = useState(null);
+  const [setCatalogs, setSetCatalogs] = useState({}); // set_id -> cards[]
+
+  const fixedRanges = useMemo(() => parseFixedSlotRanges(selectedLoc?.fixed_slots), [selectedLoc?.fixed_slots]);
+  const fixedSetIdsKey = fixedRanges ? fixedRanges.map(r => r.set_id).join(',') : '';
+
+  useEffect(() => {
+    if (!fixedRanges || fixedRanges.length === 0) return undefined;
+    let cancelled = false;
+    const game = selectedLoc?.game && selectedLoc.game !== 'all' ? selectedLoc.game : 'pokemon';
+    for (const r of fixedRanges) {
+      if (setCatalogs[r.set_id]) continue;
+      const bareSet = r.set_id.replace(/^(mtg|lorcana|yugioh|riftbound|onepiece|swu|fab|digimon)-/i, '');
+      fetch(`/api/set-completion?game=${encodeURIComponent(game)}&set=${encodeURIComponent(bareSet)}&lang=en`)
+        .then(res => (res.ok ? res.json() : null))
+        .then(payload => {
+          if (cancelled || !payload || !Array.isArray(payload.cards)) return;
+          const setInfo = payload.set || {};
+          const enriched = payload.cards.map(c => ({
+            ...c,
+            game: payload.game || game,
+            set_id: setInfo.id || r.set_id,
+            set_name: setInfo.name || c.set_name || r.set_id,
+            price_trend: c.price ?? c.price_trend ?? null,
+          }));
+          setSetCatalogs(prev => (prev[r.set_id] ? prev : { ...prev, [r.set_id]: enriched }));
+        })
+        .catch(() => {});
+    }
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixedSetIdsKey, selectedLoc?.game]);
+
+  // Map compartmentId -> Map<pocketIdx (0-based), missingCard> for fixed-slot binders.
+  const missingByPage = useMemo(() => {
+    const out = new Map();
+    if (!fixedRanges || fixedRanges.length === 0 || compartments.length === 0) return out;
+    const ordered = [...compartments].sort((a, b) => a.idx - b.idx);
+    const pageSpans = [];
+    let nextSlot = 1;
+    for (const c of ordered) {
+      const cap = c.capacity || 9;
+      pageSpans.push({ id: c.id, start: nextSlot, end: nextSlot + cap - 1 });
+      nextSlot += cap;
+    }
+    for (const range of fixedRanges) {
+      const cards = setCatalogs[range.set_id];
+      if (!cards || cards.length === 0) continue;
+      for (const card of cards) {
+        const numStr = String(card.number || '').trim();
+        if (!/^\d+$/.test(numStr)) continue;
+        const n = parseInt(numStr, 10);
+        if (n < 1) continue;
+        const globalSlot = range.start_slot + n - 1;
+        if (globalSlot > range.end) continue;
+        const span = pageSpans.find(s => globalSlot >= s.start && globalSlot <= s.end);
+        if (!span) continue;
+        const pocketIdx = globalSlot - span.start;
+        let pageMap = out.get(span.id);
+        if (!pageMap) { pageMap = new Map(); out.set(span.id, pageMap); }
+        if (!pageMap.has(pocketIdx)) pageMap.set(pocketIdx, card);
+      }
+    }
+    return out;
+  }, [fixedRanges, setCatalogs, compartments]);
+
   if (compartments.length === 0) return null;
   const pageProps = (c, i) => ({
     compartment: c,
@@ -135,7 +225,12 @@ export default function BinderViewPanel({
     activeEntryId: binderActiveEntryId,
     onActiveEntryIdChange: setBinderActiveEntryId,
     hideFocusedCardInfo: true,
-    artPockets: artByPage.get(c.id) || null
+    artPockets: artByPage.get(c.id) || null,
+    missingPockets: missingByPage.get(c.id) || null,
+    onMissingCardClick: (card, slotPos) => setMissingModal({
+      card,
+      slotLabel: `${c.display_label || `Page ${c.idx}`} · Slot ${slotPos}`,
+    }),
   });
 
   let binderPages;
@@ -229,6 +324,16 @@ export default function BinderViewPanel({
           stack={explodedStack}
           onClose={() => setExplodedStack(null)}
           onInspect={setInspectorCard}
+        />
+      )}
+      {missingModal && (
+        <MissingCardModal
+          card={missingModal.card}
+          location={selectedLoc}
+          slotLabel={missingModal.slotLabel}
+          onClose={() => setMissingModal(null)}
+          onAdded={onCardAdded}
+          showToast={showToast}
         />
       )}
     </div>

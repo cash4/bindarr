@@ -185,6 +185,9 @@ export default function CompartmentView({
   activeEntryId = undefined,
   onActiveEntryIdChange = null,
   hideFocusedCardInfo = false,
+  // Greyed-out missing cards for fixed-slot binders: Map<0-based pocket index, card>.
+  missingPockets = null,
+  onMissingCardClick = null,
 
   // Storage Management Props (can be omitted for read-only view)
   hideHeader = false,
@@ -716,30 +719,59 @@ export default function CompartmentView({
                     <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', background: 'var(--accent-green)', color: '#000', width: '30px', height: '30px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 'bold', fontSize: '1rem', boxShadow: '0 4px 10px rgba(0,0,0,0.5)' }}>✓</div>
                   )}
                 </DroppablePocket>
-              ) : (
-                <DroppablePocket
-                  enabled={dropEnabled}
-                  dropId={`pocket-${compartment.id}-${pos}`}
-                  dropData={{ compartmentId: compartment.id, slot: pos, occupantEntryId: null }}
-                  key={`empty-${i}`}
-                  className={`binder-pocket empty ${artPockets?.get(i) ? 'has-art' : ''}`}
-                  onClick={placementMode && pickedEntryId ? () => onPlaceSlot(compartment.id, pos, null) : undefined}
-                  style={{
-                    ...(isTarget ? { borderColor: 'var(--accent-green)', background: 'rgba(34,197,94,0.1)' } : {}),
-                    ...(placementMode && pickedEntryId ? { cursor: 'pointer', borderColor: 'var(--accent-red)', background: 'rgba(255,71,71,0.08)' } : {})
-                  }}
-                >
-                  {artPockets?.get(i)
-                    ? <BinderArtPiece src={artPockets.get(i).src} style={artPockets.get(i).style} />
-                    : <span className="slot-number">{pos}</span>}
-                  {isTarget && (
-                    <div style={{ color: 'var(--accent-green)', fontWeight: 'bold', fontSize: '0.8rem', marginTop: '0.5rem' }}>{t('compartment.pull')}</div>
-                  )}
-                  {placementMode && pickedEntryId && !isTarget && (
-                    <div style={{ color: 'var(--accent-red)', fontWeight: 'bold', fontSize: '0.7rem', marginTop: '0.4rem' }}>{t('compartment.place')}</div>
-                  )}
-                </DroppablePocket>
-              );
+              ) : (() => {
+                const ghostMissing = !artPockets?.get(i) ? (missingPockets?.get(i) || null) : null;
+                const handleEmptyClick = placementMode && pickedEntryId
+                  ? () => onPlaceSlot(compartment.id, pos, null)
+                  : (ghostMissing && onMissingCardClick ? () => onMissingCardClick(ghostMissing, pos) : undefined);
+                return (
+                  <DroppablePocket
+                    enabled={dropEnabled}
+                    dropId={`pocket-${compartment.id}-${pos}`}
+                    dropData={{ compartmentId: compartment.id, slot: pos, occupantEntryId: null }}
+                    key={`empty-${i}`}
+                    className={`binder-pocket empty ${artPockets?.get(i) ? 'has-art' : ''}`}
+                    onClick={handleEmptyClick}
+                    title={ghostMissing ? `${displayName(ghostMissing)} #${ghostMissing.number} (Missing) — Click to view or add` : undefined}
+                    style={{
+                      ...(isTarget ? { borderColor: 'var(--accent-green)', background: 'rgba(34,197,94,0.1)' } : {}),
+                      ...(placementMode && pickedEntryId ? { cursor: 'pointer', borderColor: 'var(--accent-red)', background: 'rgba(255,71,71,0.08)' } : {}),
+                      ...(ghostMissing && !placementMode ? { cursor: 'pointer', position: 'relative', overflow: 'hidden' } : {}),
+                    }}
+                  >
+                    {artPockets?.get(i) ? (
+                      <BinderArtPiece src={artPockets.get(i).src} style={artPockets.get(i).style} />
+                    ) : ghostMissing ? (
+                      <>
+                        <CardImage
+                          card={ghostMissing}
+                          game={ghostMissing.game}
+                          alt={displayName(ghostMissing)}
+                          loading="lazy"
+                          decoding="async"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'grayscale(1)', opacity: 0.32, borderRadius: '4px', pointerEvents: 'none' }}
+                        />
+                        <span style={{
+                          position: 'absolute', bottom: '3px', left: '3px', zIndex: 5,
+                          fontSize: '0.58rem', fontWeight: 800, padding: '1px 4px', borderRadius: '4px',
+                          background: 'rgba(0,0,0,0.72)', color: 'var(--text-muted)',
+                          border: '1px solid rgba(255,255,255,0.12)', pointerEvents: 'none',
+                        }}>
+                          #{ghostMissing.number}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="slot-number">{pos}</span>
+                    )}
+                    {isTarget && (
+                      <div style={{ color: 'var(--accent-green)', fontWeight: 'bold', fontSize: '0.8rem', marginTop: '0.5rem' }}>{t('compartment.pull')}</div>
+                    )}
+                    {placementMode && pickedEntryId && !isTarget && (
+                      <div style={{ color: 'var(--accent-red)', fontWeight: 'bold', fontSize: '0.7rem', marginTop: '0.4rem' }}>{t('compartment.place')}</div>
+                    )}
+                  </DroppablePocket>
+                );
+              })();
             })})()}
         </div>
 

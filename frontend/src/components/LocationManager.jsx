@@ -1671,6 +1671,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
                   binderActiveEntryId={binderActiveEntryId}
                   setBinderActiveEntryId={setBinderActiveEntryId}
                   artByPage={artByPage}
+                  showToast={showToast}
+                  onCardAdded={onUpdate}
                 />
               ) : (
                 <BoxViewPanel
