@@ -3989,3 +3989,139 @@ button, input, select, textarea {
 }
 
 
+
+/* True 180-degree two-sided binder page-flip animation */
+.binder-flip-stage {
+  position: relative;
+  perspective: 2200px;
+  transform-style: preserve-3d;
+}
+
+.binder-flip-leaf {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: calc(50% - 10px);
+  transform-style: preserve-3d;
+  z-index: 40;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.binder-flip-leaf-next {
+  right: 0;
+  transform-origin: left center;
+  animation: binderFlipNext 460ms cubic-bezier(0.36, 0.04, 0.24, 1) forwards;
+}
+
+.binder-flip-leaf-prev {
+  left: 0;
+  transform-origin: right center;
+  animation: binderFlipPrev 460ms cubic-bezier(0.36, 0.04, 0.24, 1) forwards;
+}
+
+.binder-leaf-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  background: var(--bg-secondary, #0f172a);
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.binder-leaf-back {
+  transform: rotateY(180deg);
+}
+
+.binder-leaf-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.28) 0%,
+    rgba(255, 255, 255, 0.09) 18%,
+    rgba(255, 255, 255, 0) 48%,
+    rgba(0, 0, 0, 0.18) 100%
+  );
+}
+
+@keyframes binderFlipNext {
+  0% {
+    transform: rotateY(0deg);
+  }
+  50% {
+    transform: rotateY(-90deg) scaleY(1.012);
+  }
+  100% {
+    transform: rotateY(-180deg);
+  }
+}
+
+@keyframes binderFlipPrev {
+  0% {
+    transform: rotateY(0deg);
+  }
+  50% {
+    transform: rotateY(90deg) scaleY(1.012);
+  }
+  100% {
+    transform: rotateY(180deg);
+  }
+}
+
+/* Mobile single-page peel across the left binder rings */
+.binder-mobile-leaf {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  z-index: 40;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.binder-mobile-leaf-next {
+  animation: binderMobilePeelNext 380ms cubic-bezier(0.36, 0.04, 0.24, 1) forwards;
+}
+
+.binder-mobile-leaf-prev {
+  animation: binderMobilePeelPrev 380ms cubic-bezier(0.36, 0.04, 0.24, 1) forwards;
+}
+
+@keyframes binderMobilePeelNext {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: rotateY(-105deg);
+    opacity: 0;
+  }
+}
+
+@keyframes binderMobilePeelPrev {
+  0% {
+    transform: rotateY(-105deg);
+    opacity: 0.2;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    transform: rotateY(0deg);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .binder-flip-leaf,
+  .binder-mobile-leaf {
+    display: none;
+  }
+}

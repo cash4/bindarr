@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Image as ImageIcon, ArrowUpRight, Star, Eye, Layers, Inbox } from 'lucide-react';
 import CompartmentView, { FocusedCardInfo } from '../CompartmentView';
 import SlotExplodeModal from './SlotExplodeModal';
@@ -162,20 +162,69 @@ export default function BinderViewPanel({
   const [missingModal, setMissingModal] = useState(null);
   const [contextMenu, setContextMenu] = useState(null); // { x, y, card, slotLabel }
   const [setCatalogs, setSetCatalogs] = useState({}); // set_id -> cards[]
-  const prevPageRef = useRef(activePageIndex);
-  const prevLocRef = useRef(selectedLoc?.id);
-  const leftLeafRef = useRef(null);
-  const rightLeafRef = useRef(null);
-  const mobileLeafRef = useRef(null);
+  // True 180° book-leaf page-turn state: keeps the previous spread on screen as
+  // the front of the turning leaf while the new spread is revealed underneath.
+  const settledRef = useRef({ locId: selectedLoc?.id, idx: activePageIndex });
+  const [flip, setFlip] = useState(null); // { dir: 'next'|'prev', fromIdx, toIdx, key }
+  const flipTimerRef = useRef(null);
+
+  const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const clampedActive = Math.min(activePageIndex, Math.max(0, compartments.length - 1));
+
+  // Derive active flip synchronously during render so Frame 1 NEVER paints flat
+  // before the leaf starts turning.
+  let activeFlip = flip;
+  if (settledRef.current.locId !== selectedLoc?.id) {
+    settledRef.current = { locId: selectedLoc?.id, idx: clampedActive };
+    activeFlip = null;
+  } else if (
+    !reducedMotion
+    && settledRef.current.idx !== clampedActive
+    && (!activeFlip || activeFlip.toIdx !== clampedActive)
+  ) {
+    const fromIdx = activeFlip ? activeFlip.toIdx : settledRef.current.idx;
+    if (fromIdx !== clampedActive) {
+      activeFlip = {
+        dir: clampedActive > fromIdx ? 'next' : 'prev',
+        fromIdx,
+        toIdx: clampedActive,
+        key: `${selectedLoc?.id}-${fromIdx}-${clampedActive}`,
+      };
+    }
+  }
+
+  useEffect(() => {
+    if (!activeFlip) {
+      settledRef.current = { locId: selectedLoc?.id, idx: clampedActive };
+      if (flip) setFlip(null);
+      return undefined;
+    }
+    if (!flip || flip.key !== activeFlip.key) {
+      setFlip(activeFlip);
+    }
+    if (flipTimerRef.current) clearTimeout(flipTimerRef.current);
+    flipTimerRef.current = setTimeout(() => {
+      settledRef.current = { locId: selectedLoc?.id, idx: activeFlip.toIdx };
+      setFlip(null);
+    }, 520);
+    return () => {
+      if (flipTimerRef.current) clearTimeout(flipTimerRef.current);
+    };
+  }, [activeFlip?.key, clampedActive, selectedLoc?.id]);
+
+  const finishFlip = () => {
+    if (flipTimerRef.current) clearTimeout(flipTimerRef.current);
+    settledRef.current = { locId: selectedLoc?.id, idx: clampedActive };
+    setFlip(null);
+  };
 
   // Preload card images for the immediately adjacent spread/pages so turning a
   // page never flashes blank images while they download.
   useEffect(() => {
     if (!compartments || compartments.length <= 1) return;
-    const clamped = Math.min(activePageIndex, compartments.length - 1);
     const neighborIdxs = isMobile
-      ? [clamped - 1, clamped + 1]
-      : [clamped - 2, clamped - 1, clamped + 1, clamped + 2];
+      ? [clampedActive - 1, clampedActive + 1]
+      : [clampedActive - 2, clampedActive - 1, clampedActive + 1, clampedActive + 2];
     const seen = new Set();
     for (const idx of neighborIdxs) {
       const comp = compartments[idx];
@@ -188,67 +237,7 @@ export default function BinderViewPanel({
         }
       }
     }
-  }, [activePageIndex, compartments, cardsByCompartment, isMobile]);
-
-  // Run the page-turn animation via Web Animations API inside useLayoutEffect
-  // (BEFORE browser paint) so there is zero 1-frame flat flash and rapid
-  // arrow-key presses cancel/blend cleanly without extra React re-renders.
-  useLayoutEffect(() => {
-    const sameLoc = prevLocRef.current === selectedLoc?.id;
-    const prevIdx = prevPageRef.current;
-    prevPageRef.current = activePageIndex;
-    prevLocRef.current = selectedLoc?.id;
-
-    if (!sameLoc || prevIdx === activePageIndex) return;
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-
-    const dir = activePageIndex > prevIdx ? 'next' : 'prev';
-    if (isMobile) {
-      const el = mobileLeafRef.current;
-      if (!el || typeof el.animate !== 'function') return;
-      el.getAnimations().forEach(a => a.cancel());
-      el.animate(
-        [
-          { transform: `translateX(${dir === 'next' ? '26px' : '-26px'})`, opacity: 0.55 },
-          { transform: 'translateX(0px)', opacity: 1 },
-        ],
-        { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-      );
-      return;
-    }
-
-    const turningEl = dir === 'next' ? rightLeafRef.current : leftLeafRef.current;
-    const settledEl = dir === 'next' ? leftLeafRef.current : rightLeafRef.current;
-    if (turningEl && typeof turningEl.animate === 'function') {
-      turningEl.getAnimations().forEach(a => a.cancel());
-      turningEl.style.transformOrigin = dir === 'next' ? 'left center' : 'right center';
-      turningEl.animate(
-        [
-          {
-            transform: `perspective(1800px) rotateY(${dir === 'next' ? '-22deg' : '22deg'})`,
-            opacity: 0.6,
-            filter: 'brightness(0.82)',
-          },
-          {
-            transform: 'perspective(1800px) rotateY(0deg)',
-            opacity: 1,
-            filter: 'brightness(1)',
-          },
-        ],
-        { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-      );
-    }
-    if (settledEl && typeof settledEl.animate === 'function') {
-      settledEl.getAnimations().forEach(a => a.cancel());
-      settledEl.animate(
-        [
-          { opacity: 0.72 },
-          { opacity: 1 },
-        ],
-        { duration: 200, easing: 'ease-out' }
-      );
-    }
-  }, [activePageIndex, selectedLoc?.id, isMobile]);
+  }, [clampedActive, compartments, cardsByCompartment, isMobile]);
 
   const fixedRanges = useMemo(() => parseFixedSlotRanges(selectedLoc?.fixed_slots), [selectedLoc?.fixed_slots]);
   const fixedSetIdsKey = fixedRanges ? fixedRanges.map(r => r.set_id).join(',') : '';
@@ -422,57 +411,99 @@ export default function BinderViewPanel({
     },
   });
 
+  const staticPageProps = (c, i) => ({ ...pageProps(c, i), dropEnabled: false });
+
   let binderPages;
   if (isMobile) {
-    const targetIdx = Math.min(activePageIndex, compartments.length - 1);
+    const targetIdx = clampedActive;
     const activePage = compartments[targetIdx];
     if (!activePage) return null;
+    const prevPage = activeFlip ? compartments[Math.min(activeFlip.fromIdx, compartments.length - 1)] : null;
     binderPages = (
       <div
-        className="binder-page-container"
+        className="binder-page-container binder-flip-stage"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         style={{ touchAction: 'pan-y' }}
       >
-        <div
-          ref={mobileLeafRef}
-          className="binder-page-left"
-          style={{ width: '100%', willChange: 'transform, opacity' }}
-        >
-          <CompartmentView {...pageProps(activePage, targetIdx)} locationType={selectedLoc.type} />
+        {/* Base page underneath */}
+        <div className="binder-page-left" style={{ width: '100%' }}>
+          <CompartmentView
+            {...(activeFlip?.dir === 'prev' && prevPage ? staticPageProps(prevPage, activeFlip.fromIdx) : pageProps(activePage, targetIdx))}
+            locationType={selectedLoc.type}
+          />
         </div>
+        {/* Turning page leaf */}
+        {activeFlip && prevPage && (
+          <div
+            key={activeFlip.key}
+            className={`binder-mobile-leaf ${activeFlip.dir === 'next' ? 'binder-mobile-leaf-next' : 'binder-mobile-leaf-prev'}`}
+            onAnimationEnd={finishFlip}
+          >
+            <div className="binder-leaf-face binder-leaf-front">
+              <CompartmentView
+                {...staticPageProps(activeFlip.dir === 'next' ? prevPage : activePage, activeFlip.dir === 'next' ? activeFlip.fromIdx : targetIdx)}
+                locationType={selectedLoc.type}
+              />
+              <div className="binder-leaf-sheen" />
+            </div>
+          </div>
+        )}
       </div>
     );
   } else {
-    const { leftIdx, rightIdx } = binderSpread(Math.min(activePageIndex, compartments.length - 1));
-    const left = leftIdx >= 0 ? compartments[leftIdx] : null;
-    const right = compartments[rightIdx];
+    const newSpread = binderSpread(clampedActive);
+    const oldSpread = activeFlip ? binderSpread(Math.min(activeFlip.fromIdx, compartments.length - 1)) : null;
+    const isFlipping = !!(activeFlip && oldSpread && (oldSpread.leftIdx !== newSpread.leftIdx || oldSpread.rightIdx !== newSpread.rightIdx));
 
-    // The missing half of an opening or closing spread still holds
-    // its side of the binder, so the page that is there stays on
-    // its own side of the spine instead of sliding across it.
+    // Underneath spread during a flip:
+    //   Next: left = OLD left, right = NEW right (revealed as leaf turns left)
+    //   Prev: left = NEW left (revealed as leaf turns right), right = OLD right
+    const baseLeftIdx = isFlipping && activeFlip.dir === 'next' ? oldSpread.leftIdx : newSpread.leftIdx;
+    const baseRightIdx = isFlipping && activeFlip.dir === 'prev' ? oldSpread.rightIdx : newSpread.rightIdx;
+    const baseLeft = baseLeftIdx >= 0 ? compartments[baseLeftIdx] : null;
+    const baseRight = baseRightIdx >= 0 ? compartments[baseRightIdx] : null;
+
+    // Turning leaf faces:
+    //   Next (right -> left across spine): front = OLD right, back = NEW left
+    //   Prev (left -> right across spine): front = OLD left,  back = NEW right
+    const leafFrontIdx = isFlipping ? (activeFlip.dir === 'next' ? oldSpread.rightIdx : oldSpread.leftIdx) : -1;
+    const leafBackIdx = isFlipping ? (activeFlip.dir === 'next' ? newSpread.leftIdx : newSpread.rightIdx) : -1;
+    const leafFront = leafFrontIdx >= 0 ? compartments[leafFrontIdx] : null;
+    const leafBack = leafBackIdx >= 0 ? compartments[leafBackIdx] : null;
+
     binderPages = (
       <div
-        className="binder-page-container"
+        className="binder-page-container binder-flip-stage"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         style={{ touchAction: 'pan-y' }}
       >
-        <div
-          ref={leftLeafRef}
-          className="binder-page-left"
-          style={{ backfaceVisibility: 'hidden', willChange: 'transform, opacity' }}
-        >
-          {left && <CompartmentView {...pageProps(left, leftIdx)} locationType={selectedLoc.type} />}
+        <div className="binder-page-left">
+          {baseLeft && <CompartmentView {...(isFlipping ? staticPageProps(baseLeft, baseLeftIdx) : pageProps(baseLeft, baseLeftIdx))} locationType={selectedLoc.type} />}
         </div>
         <div className="binder-spine" />
-        <div
-          ref={rightLeafRef}
-          className="binder-page-right"
-          style={{ backfaceVisibility: 'hidden', willChange: 'transform, opacity' }}
-        >
-          {right && <CompartmentView {...pageProps(right, rightIdx)} locationType={selectedLoc.type} />}
+        <div className="binder-page-right">
+          {baseRight && <CompartmentView {...(isFlipping ? staticPageProps(baseRight, baseRightIdx) : pageProps(baseRight, baseRightIdx))} locationType={selectedLoc.type} />}
         </div>
+
+        {/* Real 180° two-sided turning leaf */}
+        {isFlipping && (
+          <div
+            key={activeFlip.key}
+            className={`binder-flip-leaf ${activeFlip.dir === 'next' ? 'binder-flip-leaf-next' : 'binder-flip-leaf-prev'}`}
+            onAnimationEnd={finishFlip}
+          >
+            <div className="binder-leaf-face binder-leaf-front">
+              {leafFront && <CompartmentView {...staticPageProps(leafFront, leafFrontIdx)} locationType={selectedLoc.type} />}
+              <div className="binder-leaf-sheen" />
+            </div>
+            <div className="binder-leaf-face binder-leaf-back">
+              {leafBack && <CompartmentView {...staticPageProps(leafBack, leafBackIdx)} locationType={selectedLoc.type} />}
+              <div className="binder-leaf-sheen" />
+            </div>
+          </div>
+        )}
       </div>
     );
   }
