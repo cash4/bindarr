@@ -1697,6 +1697,7 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
                   artByPage={artByPage}
                   showToast={showToast}
                   onCardAdded={onUpdate}
+                  onJumpToLocation={(locId) => { setSelectedLocationId(locId); setActivePageIndex(0); }}
                 />
                 );
               })() : (

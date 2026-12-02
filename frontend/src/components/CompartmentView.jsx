@@ -188,6 +188,7 @@ export default function CompartmentView({
   // Greyed-out missing cards for fixed-slot binders: Map<0-based pocket index, card>.
   missingPockets = null,
   onMissingCardClick = null,
+  onCardContextMenu = null,
 
   // Storage Management Props (can be omitted for read-only view)
   hideHeader = false,
@@ -666,6 +667,7 @@ export default function CompartmentView({
                     ...(isGrey(card.entry_id) ? { opacity: 0.3, filter: 'grayscale(1) brightness(0.5)' } : {})
                   }}
                   {...pressHandlers(card.entry_id)}
+                  onContextMenu={onCardContextMenu ? (e) => { e.preventDefault(); onCardContextMenu(e, card, pos); } : undefined}
                   onClick={() => {
                     if (placementMode) {
                       if (pickedEntryId && pickedEntryId !== card.entry_id) onPlaceSlot(compartment.id, pos, card.entry_id);
@@ -721,6 +723,14 @@ export default function CompartmentView({
                 </DroppablePocket>
               ) : (() => {
                 const ghostMissing = !artPockets?.get(i) ? (missingPockets?.get(i) || null) : null;
+                const elsewhere = ghostMissing?._elsewhereCopies || [];
+                const isElsewhere = elsewhere.length > 0;
+                const primaryElsewhere = isElsewhere
+                  ? (elsewhere.find(c => c.location_name) || elsewhere[0])
+                  : null;
+                const elsewhereBadge = primaryElsewhere
+                  ? (primaryElsewhere.location_name || 'Unsorted')
+                  : '';
                 const handleEmptyClick = placementMode && pickedEntryId
                   ? () => onPlaceSlot(compartment.id, pos, null)
                   : (ghostMissing && onMissingCardClick ? () => onMissingCardClick(ghostMissing, pos) : undefined);
@@ -732,11 +742,20 @@ export default function CompartmentView({
                     key={`empty-${i}`}
                     className={`binder-pocket empty ${artPockets?.get(i) ? 'has-art' : ''}`}
                     onClick={handleEmptyClick}
-                    title={ghostMissing ? `${displayName(ghostMissing)} #${ghostMissing.number} (Missing) — Click to view or add` : undefined}
+                    title={ghostMissing
+                      ? (isElsewhere
+                        ? `${displayName(ghostMissing)} #${ghostMissing.number} — Stored in ${elsewhereBadge} (click to view, jump, or move back)`
+                        : `${displayName(ghostMissing)} #${ghostMissing.number} (Missing) — Click to view or add`)
+                      : undefined}
                     style={{
                       ...(isTarget ? { borderColor: 'var(--accent-green)', background: 'rgba(34,197,94,0.1)' } : {}),
                       ...(placementMode && pickedEntryId ? { cursor: 'pointer', borderColor: 'var(--accent-red)', background: 'rgba(255,71,71,0.08)' } : {}),
-                      ...(ghostMissing && !placementMode ? { cursor: 'pointer', position: 'relative', overflow: 'hidden' } : {}),
+                      ...(ghostMissing && !placementMode ? {
+                        cursor: 'pointer',
+                        position: 'relative',
+                        overflow: 'hidden',
+                        ...(isElsewhere ? { border: '1.5px dashed rgba(96, 165, 250, 0.8)' } : {}),
+                      } : {}),
                     }}
                   >
                     {artPockets?.get(i) ? (
@@ -749,16 +768,33 @@ export default function CompartmentView({
                           alt={displayName(ghostMissing)}
                           loading="lazy"
                           decoding="async"
-                          style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'grayscale(1)', opacity: 0.32, borderRadius: '4px', pointerEvents: 'none' }}
+                          style={{
+                            width: '100%', height: '100%', objectFit: 'cover', borderRadius: '4px', pointerEvents: 'none',
+                            ...(isElsewhere
+                              ? { opacity: 0.62, filter: 'saturate(0.85)' }
+                              : { filter: 'grayscale(1)', opacity: 0.32 }),
+                          }}
                         />
-                        <span style={{
-                          position: 'absolute', bottom: '3px', left: '3px', zIndex: 5,
-                          fontSize: '0.58rem', fontWeight: 800, padding: '1px 4px', borderRadius: '4px',
-                          background: 'rgba(0,0,0,0.72)', color: 'var(--text-muted)',
-                          border: '1px solid rgba(255,255,255,0.12)', pointerEvents: 'none',
-                        }}>
-                          #{ghostMissing.number}
-                        </span>
+                        {isElsewhere ? (
+                          <span style={{
+                            position: 'absolute', bottom: '3px', left: '3px', right: '3px', zIndex: 5,
+                            fontSize: '0.56rem', fontWeight: 800, padding: '2px 4px', borderRadius: '4px',
+                            background: 'rgba(15, 23, 42, 0.9)', color: '#93c5fd',
+                            border: '1px solid rgba(96, 165, 250, 0.55)', pointerEvents: 'none',
+                            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'center',
+                          }}>
+                            &#8599; {elsewhereBadge}
+                          </span>
+                        ) : (
+                          <span style={{
+                            position: 'absolute', bottom: '3px', left: '3px', zIndex: 5,
+                            fontSize: '0.58rem', fontWeight: 800, padding: '1px 4px', borderRadius: '4px',
+                            background: 'rgba(0,0,0,0.72)', color: 'var(--text-muted)',
+                            border: '1px solid rgba(255,255,255,0.12)', pointerEvents: 'none',
+                          }}>
+                            #{ghostMissing.number}
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="slot-number">{pos}</span>

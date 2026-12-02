@@ -109,8 +109,14 @@ router.get('/', async (req, res) => {
     const narrow = game === 'pokemon' ? '' : 'AND LOWER(cc.set_id) = LOWER(?)';
     const params = game === 'pokemon' ? [req.user.id, game] : [req.user.id, game, set.id];
     const owned = await db.all(
-      `SELECT c.quantity, c.printing, cc.set_id, cc.set_name, cc.number
-         FROM collection c JOIN card_cache cc ON cc.id = c.card_id
+      `SELECT c.id AS entry_id, c.card_id, c.quantity, c.printing, c.location_id, c.position,
+              l.name AS location_name, l.type AS location_type,
+              cp.idx AS compartment_idx, cp.label AS compartment_label,
+              cc.set_id, cc.set_name, cc.number
+         FROM collection c
+         JOIN card_cache cc ON cc.id = c.card_id
+         LEFT JOIN locations l ON l.id = c.location_id
+         LEFT JOIN compartments cp ON cp.id = c.compartment_id
         WHERE c.user_id = ? AND c.list_type = 'collection' AND cc.game = ? ${narrow}`,
       params
     );
@@ -121,13 +127,47 @@ router.get('/', async (req, res) => {
       params
     );
 
+    const completion = buildCompletion({ game, set, cards, owned, wanted });
+
+    // Map each set card's normalized number to the user's owned copy placements
+    // so fixed-slot binder views can show "Stored in: Toploader Binder" on empty
+    // pockets instead of treating them as missing.
+    const setIdLower = String(set.id || '').toLowerCase();
+    const setNameLower = String(set.name || '').toLowerCase();
+    const normNum = (n) => String(n || '').trim().replace(/^0+(?=\d)/, '').toLowerCase();
+    const ownedByNum = new Map();
+    for (const r of owned) {
+      const rSetId = String(r.set_id || '').toLowerCase();
+      const rSetName = String(r.set_name || '').toLowerCase();
+      if (rSetId !== setIdLower && (!setNameLower || rSetName !== setNameLower)) continue;
+      const k = normNum(r.number);
+      if (!k) continue;
+      if (!ownedByNum.has(k)) ownedByNum.set(k, []);
+      ownedByNum.get(k).push({
+        entry_id: r.entry_id,
+        card_id: r.card_id,
+        printing: r.printing || 'Normal',
+        location_id: r.location_id || null,
+        location_name: r.location_name || null,
+        location_type: r.location_type || null,
+        compartment_idx: r.compartment_idx || null,
+        compartment_label: r.compartment_label || null,
+        position: r.position || 0,
+      });
+    }
+    const cardsWithLocations = (completion.cards || []).map(c => ({
+      ...c,
+      owned_locations: ownedByNum.get(normNum(c.number)) || [],
+    }));
+
     res.json({
       game,
       lang,
       set,
       fetched_at: listing.fetched_at,
       stale: !!listing.stale,
-      ...buildCompletion({ game, set, cards, owned, wanted }),
+      ...completion,
+      cards: cardsWithLocations,
     });
   } catch (error) {
     console.error(`Set completion failed for ${game || '?'} ${setId}:`, error.message);

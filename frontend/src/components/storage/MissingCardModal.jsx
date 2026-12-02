@@ -1,24 +1,23 @@
 import { useState } from 'react';
-import { ExternalLink, Maximize2, Plus, X } from 'lucide-react';
+import { ExternalLink, Maximize2, Plus, X, ArrowUpRight, ArrowDownLeft, Eye } from 'lucide-react';
 import Modal from '../Modal';
 import CardImage from '../CardImage';
 import CardImageZoom from '../CardImageZoom';
 import PriceHistoryChart from '../PriceHistoryChart';
 import WishlistHeart from '../WishlistHeart';
 import AddToListSelect from '../AddToListSelect';
-import { CONDITIONS, conditionLabel, getPrintings, printingLabel } from '../../utils/cardOptions';
+import { CONDITIONS, conditionLabel, getPrintings, printingLabel, isBinderType } from '../../utils/cardOptions';
 import { tcgplayerUrl, cardmarketUrl, searchUrl } from '../../utils/marketplaceLinks';
 import { displayName } from '../../utils/languages';
 import { useFx } from '../../utils/useFx';
 import { useT } from '../../utils/i18n';
 import { onActivateKey } from '../../utils/a11y';
 
-// Rich card view for a greyed-out missing card in a fixed-slot binder pocket.
-// Mirrors CardInspectorModal (art + full screen zoom, TCG market price,
-// TCGplayer/Cardmarket links, 30D/All price history chart, Wishlist/Lists, and
-// one-click Add directly into this binder).
+// Rich card view for an empty reserved pocket in a fixed-slot binder — handles
+// both truly missing cards and cards you already own in an alternate container
+// (e.g. a Toploader Binder), with Jump and Move-back actions.
 export default function MissingCardModal({
-  card, location, slotLabel, onClose, onAdded, showToast,
+  card, location, slotLabel, elsewhereCopies = [], onClose, onAdded, onJumpToLocation, onInspectEntry, showToast,
 }) {
   const { t } = useT();
   const { show } = useFx();
@@ -27,9 +26,50 @@ export default function MissingCardModal({
   const [condition, setCondition] = useState('Near Mint');
   const [quantity, setQuantity] = useState(1);
   const [adding, setAdding] = useState(false);
+  const [movingId, setMovingId] = useState(null);
   const [isFullScreen, setIsFullScreen] = useState(false);
 
   if (!card) return null;
+
+  const isOwnedElsewhere = Array.isArray(elsewhereCopies) && elsewhereCopies.length > 0;
+  const formatElsewhereLabel = (copy) => {
+    if (!copy.location_id) return 'Unsorted';
+    const unit = isBinderType(copy.location_type) ? 'Page' : 'Row';
+    const comp = copy.compartment_label || (copy.compartment_idx ? `${unit} ${copy.compartment_idx}` : '');
+    const slot = copy.position >= 1000 ? `Slot ${Math.floor(copy.position / 1000)}` : '';
+    const detail = [comp, slot].filter(Boolean).join(' · ');
+    return detail ? `${copy.location_name} (${detail})` : (copy.location_name || 'Another container');
+  };
+
+  const handleMoveBackHere = async (copy) => {
+    if (!location?.id || movingId) return;
+    const fromName = copy.location_name || 'Unsorted';
+    if (copy.location_id && !window.confirm(`Move "${displayName(card)}" from "${fromName}" back into "${location.name}"?\n\nA reminder task will be created in Binder Updates Needed.`)) {
+      return;
+    }
+    setMovingId(copy.entry_id);
+    try {
+      const res = await fetch(`/api/collection/${copy.entry_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location_id: location.id }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Failed to move card');
+      const place = body.placement?.label;
+      showToast && showToast(
+        place
+          ? `Moved ${displayName(card)} → ${place}`
+          : `Moved ${displayName(card)} into ${location.name}`
+      );
+      if (onAdded) onAdded();
+      onClose();
+    } catch (err) {
+      showToast && showToast(err.message || 'Failed to move card');
+    } finally {
+      setMovingId(null);
+    }
+  };
 
   const tcgUrl = tcgplayerUrl(card);
   const cmUrl = cardmarketUrl(card);
@@ -139,7 +179,11 @@ export default function MissingCardModal({
                     {card.number ? ` • #${card.number}` : ''}
                     {card.rarity ? ` • ${card.rarity}` : ''}
                     {' • '}
-                    <span style={{ color: 'var(--accent-red)', fontWeight: 700 }}>Missing</span>
+                    {isOwnedElsewhere ? (
+                      <span style={{ color: '#60a5fa', fontWeight: 700 }}>Stored Elsewhere</span>
+                    ) : (
+                      <span style={{ color: 'var(--accent-red)', fontWeight: 700 }}>Missing</span>
+                    )}
                   </div>
                 </div>
                 <button
@@ -152,6 +196,61 @@ export default function MissingCardModal({
                   <X size={16} />
                 </button>
               </div>
+
+              {isOwnedElsewhere && (
+                <div style={{
+                  display: 'flex', flexDirection: 'column', gap: '0.5rem',
+                  padding: '0.7rem 0.8rem', borderRadius: 'var(--radius-sm)',
+                  background: 'rgba(59,130,246,0.12)', border: '1px solid rgba(59,130,246,0.35)',
+                }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#93c5fd', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                    You own {elsewhereCopies.length} {elsewhereCopies.length === 1 ? 'copy' : 'copies'} stored elsewhere
+                  </div>
+                  {elsewhereCopies.map((copy) => (
+                    <div key={copy.entry_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.76rem' }}>
+                      <div style={{ color: 'var(--text-primary)' }}>
+                        <strong>{printingLabel(t, copy.printing || 'Normal', card.game)}</strong>
+                        {' · '}
+                        <span style={{ color: '#bfdbfe' }}>{formatElsewhereLabel(copy)}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        {copy.location_id && onJumpToLocation && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => { onClose(); onJumpToLocation(copy.location_id, copy.entry_id); }}
+                            style={{ fontSize: '0.7rem', padding: '0.22rem 0.5rem', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                          >
+                            <ArrowUpRight size={12} /> Go to {copy.location_name}
+                          </button>
+                        )}
+                        {location?.id && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={movingId === copy.entry_id}
+                            onClick={() => handleMoveBackHere(copy)}
+                            style={{ fontSize: '0.7rem', padding: '0.22rem 0.5rem', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                          >
+                            <ArrowDownLeft size={12} /> {movingId === copy.entry_id ? 'Moving…' : `Move to ${location.name}`}
+                          </button>
+                        )}
+                        {onInspectEntry && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => { onClose(); onInspectEntry(copy.entry_id); }}
+                            title="Inspect owned copy"
+                            style={{ fontSize: '0.7rem', padding: '0.22rem 0.45rem', display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}
+                          >
+                            <Eye size={12} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* Price readout */}
               <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap' }}>

@@ -1,12 +1,38 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Image as ImageIcon } from 'lucide-react';
+import { Image as ImageIcon, ArrowUpRight, Star, Eye, Layers, Inbox } from 'lucide-react';
 import CompartmentView, { FocusedCardInfo } from '../CompartmentView';
 import SlotExplodeModal from './SlotExplodeModal';
 import MissingCardModal from './MissingCardModal';
-import { binderSpread } from '../../utils/cardOptions';
+import { binderSpread, printingLabel } from '../../utils/cardOptions';
 import { displayName } from '../../utils/languages';
 import { stackPocketCards } from '../../utils/stackTiles';
 import { useT } from '../../utils/i18n';
+
+const BARE_SET_RE = /^(?:mtg|lorcana|yugioh|riftbound|onepiece|swu|fab|digimon|sports)-/i;
+const bareSetKey = (s) => String(s || '').trim().toLowerCase().replace(BARE_SET_RE, '');
+
+// Find another fixed-slot binder that reserves a slot for this card's set + number
+// (so a card sitting in a Toploader Binder knows its original "home" set binder).
+function findHomeBinder(card, locations, currentLocId) {
+  if (!card || !Array.isArray(locations)) return null;
+  const cardSet = bareSetKey(card.set_id);
+  const numStr = String(card.number || '').trim();
+  if (!cardSet || !/^\d+$/.test(numStr)) return null;
+  const n = parseInt(numStr, 10);
+  if (n < 1) return null;
+  for (const loc of locations) {
+    if (!loc || Number(loc.id) === Number(currentLocId) || !loc.fixed_slots) continue;
+    const ranges = parseFixedSlotRanges(loc.fixed_slots);
+    if (!ranges) continue;
+    for (const r of ranges) {
+      if (bareSetKey(r.set_id) === cardSet) {
+        const slot = r.start_slot + n - 1;
+        if (slot <= r.end) return loc;
+      }
+    }
+  }
+  return null;
+}
 
 function parseFixedSlotRanges(stored) {
   if (!stored) return null;
@@ -129,23 +155,35 @@ export default function BinderViewPanel({
   setInspectorCard, handleDeleteCard, handleMoveCard,
   currentRecSpot, recCard, focusEntryId, storage,
   moveMode, pickedEntryId, handlePickCard, handlePlaceSlot, dndEnabled,
-  binderActiveEntryId, setBinderActiveEntryId, artByPage, showToast, onCardAdded,
+  binderActiveEntryId, setBinderActiveEntryId, artByPage, showToast, onCardAdded, onJumpToLocation,
 }) {
   const { t } = useT();
   const [explodedStack, setExplodedStack] = useState(null);
   const [missingModal, setMissingModal] = useState(null);
+  const [contextMenu, setContextMenu] = useState(null); // { x, y, card, slotLabel }
   const [setCatalogs, setSetCatalogs] = useState({}); // set_id -> cards[]
 
   const fixedRanges = useMemo(() => parseFixedSlotRanges(selectedLoc?.fixed_slots), [selectedLoc?.fixed_slots]);
   const fixedSetIdsKey = fixedRanges ? fixedRanges.map(r => r.set_id).join(',') : '';
 
   useEffect(() => {
+    if (!contextMenu) return undefined;
+    const close = () => setContextMenu(null);
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
     if (!fixedRanges || fixedRanges.length === 0) return undefined;
     let cancelled = false;
     const game = selectedLoc?.game && selectedLoc.game !== 'all' ? selectedLoc.game : 'pokemon';
     for (const r of fixedRanges) {
-      if (setCatalogs[r.set_id]) continue;
-      const bareSet = r.set_id.replace(/^(mtg|lorcana|yugioh|riftbound|onepiece|swu|fab|digimon)-/i, '');
+      const bareSet = bareSetKey(r.set_id);
       fetch(`/api/set-completion?game=${encodeURIComponent(game)}&set=${encodeURIComponent(bareSet)}&lang=en`)
         .then(res => (res.ok ? res.json() : null))
         .then(payload => {
@@ -158,13 +196,39 @@ export default function BinderViewPanel({
             set_name: setInfo.name || c.set_name || r.set_id,
             price_trend: c.price ?? c.price_trend ?? null,
           }));
-          setSetCatalogs(prev => (prev[r.set_id] ? prev : { ...prev, [r.set_id]: enriched }));
+          setSetCatalogs(prev => ({ ...prev, [r.set_id]: enriched }));
         })
         .catch(() => {});
     }
     return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fixedSetIdsKey, selectedLoc?.game]);
+  }, [fixedSetIdsKey, selectedLoc?.game, cardsInActiveLocation.length]);
+
+  const handleMoveCardToContainer = async (card, targetLoc) => {
+    if (!card?.entry_id) return;
+    const destName = targetLoc ? targetLoc.name : 'Unsorted';
+    const msg = targetLoc
+      ? `Move "${displayName(card)}" from "${selectedLoc.name}" to "${destName}"?\n\nA reminder task will be created in Binder Updates Needed.`
+      : `Move "${displayName(card)}" from "${selectedLoc.name}" back to Unsorted?\n\nA reminder task will be created in Binder Updates Needed.`;
+    if (!window.confirm(msg)) return;
+    try {
+      const res = await fetch(`/api/collection/${card.entry_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location_id: targetLoc ? targetLoc.id : null }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Failed to move card');
+      const place = body.placement?.label;
+      showToast && showToast(
+        place
+          ? `Moved ${displayName(card)} → ${place}`
+          : `Moved ${displayName(card)} to ${destName}`
+      );
+      if (onCardAdded) onCardAdded();
+    } catch (err) {
+      showToast && showToast(err.message || 'Failed to move card');
+    }
+  };
 
   // Map compartmentId -> Map<pocketIdx (0-based), missingCard> for fixed-slot binders.
   // Always computed against the full physical page list (allCompartments) so
@@ -196,11 +260,14 @@ export default function BinderViewPanel({
         const pocketIdx = globalSlot - span.start;
         let pageMap = out.get(span.id);
         if (!pageMap) { pageMap = new Map(); out.set(span.id, pageMap); }
-        if (!pageMap.has(pocketIdx)) pageMap.set(pocketIdx, card);
+        if (!pageMap.has(pocketIdx)) {
+          const elsewhereCopies = (card.owned_locations || []).filter(ol => Number(ol.location_id) !== Number(selectedLoc?.id));
+          pageMap.set(pocketIdx, { ...card, _elsewhereCopies: elsewhereCopies });
+        }
       }
     }
     return out;
-  }, [fixedRanges, setCatalogs, fullPages]);
+  }, [fixedRanges, setCatalogs, fullPages, selectedLoc?.id]);
 
   if (compartments.length === 0) return null;
   const pageProps = (c, i) => ({
@@ -253,8 +320,19 @@ export default function BinderViewPanel({
     missingPockets: missingByPage.get(c.id) || null,
     onMissingCardClick: (card, slotPos) => setMissingModal({
       card,
+      elsewhereCopies: card._elsewhereCopies || [],
       slotLabel: `${c.display_label || `Page ${c.idx}`} · Slot ${slotPos}`,
     }),
+    onCardContextMenu: (e, card, slotPos) => {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      setContextMenu({
+        x: Math.min(e.clientX, vw - 260),
+        y: Math.min(e.clientY, vh - 320),
+        card,
+        slotLabel: `${c.display_label || `Page ${c.idx}`} · Slot ${slotPos}`,
+      });
+    },
   });
 
   let binderPages;
@@ -355,11 +433,103 @@ export default function BinderViewPanel({
           card={missingModal.card}
           location={selectedLoc}
           slotLabel={missingModal.slotLabel}
+          elsewhereCopies={missingModal.elsewhereCopies || []}
           onClose={() => setMissingModal(null)}
           onAdded={onCardAdded}
+          onJumpToLocation={onJumpToLocation}
+          onInspectEntry={(entryId) => setInspectorCard({ entry_id: entryId })}
           showToast={showToast}
         />
       )}
+      {contextMenu && (() => {
+        const { x, y, card, slotLabel } = contextMenu;
+        const homeLoc = findHomeBinder(card, locations, selectedLoc.id);
+        const otherLocs = (locations || [])
+          .filter(l => Number(l.id) !== Number(selectedLoc.id) && !l.locked && (!homeLoc || Number(l.id) !== Number(homeLoc.id)))
+          .filter(l => !l.game || l.game === 'all' || !card.game || l.game === card.game);
+        const isStacked = (card.members && card.members.length > 1) || (card.quantity > 1);
+        const menuItemStyle = {
+          width: '100%', textAlign: 'left', padding: '0.45rem 0.65rem', borderRadius: '6px',
+          background: 'transparent', border: 'none', color: 'var(--text-primary)',
+          fontSize: '0.76rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.45rem',
+        };
+        return (
+          <div
+            role="menu"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed', top: `${Math.max(8, y)}px`, left: `${Math.max(8, x)}px`, zIndex: 9999,
+              width: '250px', maxHeight: '70vh', overflowY: 'auto',
+              background: 'var(--bg-secondary, #0f172a)', border: '1px solid var(--border-glass-hover)',
+              borderRadius: '10px', boxShadow: '0 14px 36px rgba(0,0,0,0.65)', padding: '0.4rem',
+              display: 'flex', flexDirection: 'column', gap: '0.15rem',
+            }}
+          >
+            <div style={{ padding: '0.35rem 0.55rem', borderBottom: '1px solid var(--border-glass)', marginBottom: '0.2rem' }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-strong)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {displayName(card)}
+              </div>
+              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>
+                {printingLabel(t, card.printing || 'Normal', card.game)} · {slotLabel}
+              </div>
+            </div>
+            <button type="button" style={menuItemStyle} onClick={() => { setContextMenu(null); setInspectorCard(card); }}>
+              <Eye size={13} /> Inspect / Edit Card
+            </button>
+            {isStacked && (
+              <button
+                type="button"
+                style={menuItemStyle}
+                onClick={() => {
+                  setContextMenu(null);
+                  setExplodedStack({
+                    card,
+                    slotLabel,
+                    members: card.members && card.members.length > 0 ? card.members : [card],
+                  });
+                }}
+              >
+                <Layers size={13} style={{ color: 'var(--accent-yellow)' }} /> Explode Stack (&times;{card.members?.length || card.quantity})
+              </button>
+            )}
+            <div style={{ fontSize: '0.64rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em', padding: '0.35rem 0.55rem 0.1rem', borderTop: '1px solid var(--border-glass)', marginTop: '0.15rem' }}>
+              Move to container
+            </div>
+            {homeLoc && (
+              <button
+                type="button"
+                style={{ ...menuItemStyle, background: 'rgba(250,204,21,0.12)', color: '#fde047', fontWeight: 700 }}
+                onClick={() => { setContextMenu(null); handleMoveCardToContainer(card, homeLoc); }}
+              >
+                <Star size={13} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  Home: {homeLoc.name}
+                </span>
+              </button>
+            )}
+            {otherLocs.map(loc => (
+              <button
+                key={loc.id}
+                type="button"
+                style={menuItemStyle}
+                onClick={() => { setContextMenu(null); handleMoveCardToContainer(card, loc); }}
+              >
+                <ArrowUpRight size={13} style={{ color: '#60a5fa', flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {loc.name}
+                </span>
+              </button>
+            ))}
+            <button
+              type="button"
+              style={{ ...menuItemStyle, color: 'var(--text-secondary)', borderTop: '1px solid var(--border-glass)', marginTop: '0.15rem', paddingTop: '0.45rem' }}
+              onClick={() => { setContextMenu(null); handleMoveCardToContainer(card, null); }}
+            >
+              <Inbox size={13} /> Move to Unsorted
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 }
