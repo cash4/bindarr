@@ -145,7 +145,22 @@ function CameraScanner({ onAddSuccess, showToast }) {
   const lastScanLogIdRef = useRef(null);
   const lastScanCandidatesRef = useRef([]);
 
-  const logScanEvent = () => {};
+  const logScanEvent = (event, extra = {}) => {
+    const scanLogId = lastScanLogIdRef.current;
+    if (!scanLogId) return;
+    fetch('/api/scan-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scanLogId,
+        event,
+        game: scanGame,
+        profile: standModeRef.current ? `${profile.label} (Stand)` : profile.label,
+        autoAdd,
+        ...extra,
+      }),
+    }).catch(() => {});
+  };
 
   // Auto-capture duplicate guard: a physical card lingers in frame across the
   // 3s auto-scan cycle. lastAddedId = the card just auto-added; a repeat match

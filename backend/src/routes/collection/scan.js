@@ -8,6 +8,7 @@ const games = require('../../utils/games');
 const { searchLimiter } = require('../../middleware/auth');
 const { parseSetList } = require('../../utils/setQuery');
 const { toEmbedding, resolveCandidates, isUnresolvedPublished, breakPrintingTies } = require('../../scanCandidates');
+const scanSessionLog = require('../../utils/scanSessionLog');
 const scanRemote = require('../../utils/scanRemote');
 const tcgVisionFallback = require('../../utils/tcgVisionFallback');
 
@@ -192,11 +193,67 @@ async function scanMatch(req, res) {
       });
     }
 
+    const scanLogId = crypto.randomBytes(6).toString('hex');
+    result.scanLogId = scanLogId;
+    scanSessionLog.append({
+      type: 'scan',
+      scanLogId,
+      userId: req.user?.id ?? null,
+      game,
+      lang: langName,
+      setFilter: set || null,
+      scoped: result.scoped || null,
+      scopedRows: result.scopedRows ?? null,
+      catalogs: result.catalogs || null,
+      cropped: !!cropped,
+      detected: result.detected,
+      sharpness: result.sharpness != null ? Number(result.sharpness.toFixed(4)) : null,
+      margin: result.margin != null ? Number(result.margin.toFixed(4)) : null,
+      gap: result.gap != null ? Number(result.gap.toFixed(4)) : null,
+      notInCatalog: !!result.notInCatalog,
+      ambiguousPrinting: !!result.ambiguousPrinting,
+      fallbackFromSetFilter: !!result.fallbackFromSetFilter,
+      aiFallback: !!result.aiFallback,
+      aiProvider: result.aiProvider || null,
+      blankFrame: !!result.blankFrame,
+      elapsedMs: Date.now() - startedAt,
+      candidates: (result.candidates || []).slice(0, 5).map((c, idx) => ({
+        rank: idx + 1,
+        id: (c.card && c.card.id) || c.cardId || (c.productId != null ? `prod:${c.productId}` : null),
+        name: (c.card && c.card.name) || c.name || null,
+        set: (c.card && c.card.set_id) || c.set || null,
+        number: (c.card && c.card.number) || c.number || null,
+        score: c.score != null ? Number(c.score.toFixed(4)) : null,
+        catalogLang: c.catalogLang || null,
+        resolved: !!c.card,
+      })),
+    });
+
     return res.json(result);
   } catch (error) {
     console.error('scan-match failed:', error.message);
     res.status(500).json({ error: 'Scan match failed' });
   }
+}
+
+function scanLog(req, res) {
+  const b = req.body || {};
+  if (!b.event || typeof b.event !== 'string') return res.status(400).json({ error: 'Missing event' });
+  scanSessionLog.append({
+    type: 'client',
+    scanLogId: typeof b.scanLogId === 'string' ? b.scanLogId.slice(0, 32) : null,
+    userId: req.user?.id ?? null,
+    event: b.event.slice(0, 40),
+    game: typeof b.game === 'string' ? b.game.slice(0, 24) : null,
+    profile: typeof b.profile === 'string' ? b.profile.slice(0, 24) : null,
+    autoAdd: typeof b.autoAdd === 'boolean' ? b.autoAdd : null,
+    outcome: typeof b.outcome === 'string' ? b.outcome.slice(0, 24) : null,
+    reason: typeof b.reason === 'string' ? b.reason.slice(0, 200) : null,
+    pickedRank: Number.isInteger(b.pickedRank) ? b.pickedRank : null,
+    cardId: typeof b.cardId === 'string' ? b.cardId.slice(0, 80) : null,
+    cardName: typeof b.cardName === 'string' ? b.cardName.slice(0, 120) : null,
+  });
+  return res.json({ ok: true });
 }
 
 function scanRemoteEvents(req, res) {
@@ -289,6 +346,7 @@ function scanIndexStatus(req, res) {
 function register(router) {
   router.get('/scan-sets', scanSets);
   router.post('/scan-match', searchLimiter, scanMatch);
+  router.post('/scan-log', scanLog);
   router.post('/scan-index-set', scanIndexSet);
   router.get('/scan-index-status', scanIndexStatus);
   router.get('/scan-remote/events', scanRemoteEvents);

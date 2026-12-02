@@ -16,6 +16,7 @@ const cardArt = require('../cardArt');
 const { cardsightFetch: sharedCardsightFetch, getMonthlyUsage: getCardSightUsage } = require('../utils/cardsightRateLimit');
 const { readQuantity } = require('../utils/requestBounds');
 const { CONDITIONS, isValidPrinting, GRADERS } = require('./collection/shared');
+const scanSessionLog = require('../utils/scanSessionLog');
 
 const router = express.Router();
 
@@ -771,7 +772,26 @@ router.post('/identify', async (req, res) => {
   let geminiMs = null;
   let fallbackReason = '';
 
-  const logIdentify = () => {};
+  const logIdentify = (payload) => {
+    scanSessionLog.append({
+      type: 'sports_scan',
+      scanLogId,
+      userId: req.user?.id ?? null,
+      requestedSport: requestedSport || null,
+      preferredProvider: preferredProvider || null,
+      hasIdentifyImg: !!identifyImg,
+      hasBack: !!back,
+      elapsedMs: Date.now() - startedAt,
+      csMs,
+      geminiMs,
+      csOk: csResult ? !!csResult.ok : null,
+      csConfidence: csResult?.card?.confidence || null,
+      csPlayer: csResult?.card?.player || null,
+      csReason: csResult && !csResult.ok ? csResult.reason : null,
+      csDebug: csResult?.csDebug || null,
+      ...payload,
+    });
+  };
 
   // 1. Default to CardSight AI when configured (unless caller explicitly requested Gemini).
   // CardSight's own card detector works best with a small margin around the card
@@ -823,6 +843,8 @@ router.post('/identify', async (req, res) => {
     fallbackReason = csResult.ok
       ? `CardSight returned ${csResult.card.confidence} confidence${csResult.card.player ? '' : ' (no player name)'}`
       : csResult.reason;
+    const savedDebug = saveCardSightDebugImages(scanLogId, identifyImg, front);
+    if (savedDebug && csResult.csDebug) csResult.csDebug.savedFiles = savedDebug;
     console.warn(`Sports identify falling back to Gemini: ${fallbackReason}`);
   }
 

@@ -446,7 +446,21 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         const providerLabel = provider === 'cardsight'
           ? 'CardSight'
           : (fallbackUsed ? 'Gemini (fallback)' : 'Gemini');
-        const logSportsEvent = () => {};
+        const logSportsEvent = (event, extra = {}) => {
+          if (!scanLogId) return;
+          fetch('/api/scan-log', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              scanLogId,
+              event,
+              game: 'sports',
+              profile: providerLabel,
+              autoAdd: autoAddRef.current,
+              ...extra,
+            }),
+          }).catch(() => {});
+        };
         // Never auto-add when we fell back from CardSight to Gemini — route to
         // Needs Review so the user verifies and can tap any CardSight suggestion.
         const canAutoAdd = autoAddRef.current
@@ -580,7 +594,23 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     });
   };
 
-  const dismissReview = (id) => {
+  const dismissReview = (id, { saved = false } = {}) => {
+    if (!saved) {
+      const target = reviewItems.find((r) => r.id === id);
+      if (target?.scanLogId) {
+        fetch('/api/scan-log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scanLogId: target.scanLogId,
+            event: 'sports_review_dismissed',
+            game: 'sports',
+            profile: target.provider || null,
+            cardName: target.card?.player || null,
+          }),
+        }).catch(() => {});
+      }
+    }
     setReviewItems((prev) => prev.filter((r) => r.id !== id));
     if (activeReviewId === id) {
       setActiveReviewId(null);
@@ -607,6 +637,25 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         frontImage: reviewForm.frontImage || undefined,
         backImage: reviewForm.backImage || undefined,
       });
+      if (activeReviewItem?.scanLogId) {
+        const orig = activeReviewItem.card || {};
+        const edited = ['player', 'year', 'brand', 'set_name', 'number', 'parallel']
+          .filter((k) => String(orig[k] || '').trim() !== String(reviewForm[k] || '').trim());
+        fetch('/api/scan-log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scanLogId: activeReviewItem.scanLogId,
+            event: 'sports_review_confirmed',
+            game: 'sports',
+            profile: activeReviewItem.provider || null,
+            outcome: edited.length ? 'edited' : 'accepted',
+            reason: edited.length ? `edited: ${edited.join(',')}` : 'unedited',
+            cardId: saved.card?.id || null,
+            cardName: saved.card?.name || reviewForm.player || null,
+          }),
+        }).catch(() => {});
+      }
       setRecent((prev) => [{
         ...saved.card,
         preview: reviewForm.frontImage || saved.card?.image_url,
