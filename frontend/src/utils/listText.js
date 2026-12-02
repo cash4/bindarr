@@ -3,10 +3,11 @@
 // filter, total and format what it sent.
 import { setCode } from './languages.js';
 
-// 'all' | 'missing' | 'owned'. "Owned" means the want is fully covered.
+// 'all' | 'missing' | 'owned' | 'suspect'. "Owned" means the want is fully covered.
 export function filterItems(items, filter) {
   if (filter === 'missing') return items.filter(i => i.missing > 0);
   if (filter === 'owned') return items.filter(i => i.missing === 0);
+  if (filter === 'suspect') return items.filter(i => !!i.card?.price_suspect);
   return items;
 }
 

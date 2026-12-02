@@ -45,7 +45,7 @@ export function shortAttributeLabel(attr) {
 // `rookiesOnly`, `sort` ('number' | 'price-desc' | 'price-asc' | 'name').
 export function filterCards(
   cards,
-  { show = 'all', variants = false, query = '', rarity = '', wishlistedOnly = false, rookiesOnly = false, sort = 'number' } = {},
+  { show = 'all', variants = false, query = '', rarity = '', wishlistedOnly = false, rookiesOnly = false, suspectPriceOnly = false, sort = 'number' } = {},
 ) {
   let out = cards || [];
   if (show === 'owned') out = out.filter(c => entriesOf(c, variants).some(e => e.owned));
@@ -59,6 +59,9 @@ export function filterCards(
   }
   if (rookiesOnly) {
     out = out.filter(c => isRookieCard(c));
+  }
+  if (suspectPriceOnly) {
+    out = out.filter(c => !!c.price_suspect);
   }
   const rawQ = String(query || '').trim().toLowerCase();
   if (rawQ) {

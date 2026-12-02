@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Camera, RefreshCw, AlertTriangle, X, Zap, ZapOff, SwitchCamera,
   Sparkles, Layers, FlipHorizontal, CheckCircle2, ArrowRight, ArrowLeftRight,
-  Pause, Play, Trash2, Plus,
+  Pause, Play, Trash2, Plus, Wifi,
 } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { onActivateKey } from '../utils/a11y';
@@ -14,9 +14,12 @@ import { useCameraStream } from './scanner/useCameraStream';
 import { useScanPipeline } from './scanner/useScanPipeline';
 import { useGuideGesture } from './scanner/useGuideGesture';
 import { useStableCallback } from '../utils/useStableCallback';
+import { openModals } from '../utils/modalBehavior';
 import { quadSignature, signatureDistance } from '../utils/cardSignature';
 import { buildFramedCanvas as frameCanvas, buildFullVideoCanvas, localDewarpCard } from './scanner/scanFrame';
 import { DetectOutline, AutoStatePill } from './scanner/LiveOverlays';
+import RemoteScannerPanel from './scanner/RemoteScannerPanel';
+import { useScanRemoteHost } from './scanner/useScanRemoteHost';
 
 const STAND_FULL_QUAD = [
   { x: 0.08, y: 0.08 },
@@ -44,6 +47,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const [scanSport, setScanSport] = useState('Baseball');
   const [autoAdd, setAutoAdd] = useState(true);
   const [autoScan, setAutoScan] = useState(true);
+  const [remoteMode, setRemoteMode] = useState(false);
   const [standMode, setStandMode] = useState(() => {
     try { return localStorage.getItem(STAND_MODE_KEY) === '1'; } catch { return false; }
   });
@@ -68,6 +72,10 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const [reviewForm, setReviewForm] = useState(null);
   const [savingReview, setSavingReview] = useState(false);
   const [recent, setRecent] = useState([]);
+  const [cardsightUsage, setCardsightUsage] = useState(() => status?.cardsight_usage || null);
+  useEffect(() => {
+    if (status?.cardsight_usage) setCardsightUsage(status.cardsight_usage);
+  }, [status?.cardsight_usage]);
 
   const guide = useGuideGesture();
   const dewarpCanvasRef = useRef(null);
@@ -291,8 +299,9 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     const ctx = probeCanvas.getContext('2d', { willReadFrequently: true });
 
     let prevSig = null;
+    let baselineSig = null;
     let steadyCount = 0;
-    let armed = true;
+    let armed = false;
 
     const timer = setInterval(() => {
       if (captureBlockedRef.current) {
@@ -327,6 +336,28 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
       } else {
         steadyCount = 0;
         setStandPill({ label: t('sports.standSettling'), color: '#fbbf24' });
+        return;
+      }
+
+      // First settled frame after activating Stand Mode is the empty scanning
+      // box baseline — remember it instead of photographing the empty box.
+      if (!baselineSig) {
+        if (steadyCount >= 2) {
+          baselineSig = sig;
+          armed = true;
+          steadyCount = 0;
+        }
+        setStandPill({ label: t('sports.standWaiting'), color: 'rgba(255,255,255,0.65)' });
+        return;
+      }
+
+      // Empty box returned (card removed) — re-arm and wait for a card, never
+      // photograph the empty box itself.
+      if (signatureDistance(baselineSig, sig) < 0.10) {
+        armed = true;
+        steadyCount = 0;
+        lastCapturedSigRef.current = null;
+        setStandPill({ label: t('sports.standWaiting'), color: 'rgba(255,255,255,0.65)' });
         return;
       }
 
@@ -380,6 +411,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               sport: scanSportRef.current,
             });
             data = resp.data;
+            if (data?.cardsight_usage) setCardsightUsage(data.cardsight_usage);
             lastErr = null;
             break;
           } catch (err) {
@@ -406,6 +438,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         }
 
         const c = data.card;
+        const scanLogId = data.scanLogId || null;
         const provider = data.provider || 'gemini';
         const fallbackUsed = !!data.fallback_used;
         const fallbackReason = data.fallback_reason || '';
@@ -413,6 +446,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         const providerLabel = provider === 'cardsight'
           ? 'CardSight'
           : (fallbackUsed ? 'Gemini (fallback)' : 'Gemini');
+        const logSportsEvent = () => {};
         // Never auto-add when we fell back from CardSight to Gemini — route to
         // Needs Review so the user verifies and can tap any CardSight suggestion.
         const canAutoAdd = autoAddRef.current
@@ -436,6 +470,11 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               backImage: item.backImage || undefined,
             });
             if (unmountedRef.current) return;
+            logSportsEvent('sports_auto_added', {
+              outcome: 'auto',
+              cardId: saved.card?.id || null,
+              cardName: saved.card?.name || c.player || null,
+            });
             setRecent((prev) => [{
               ...saved.card,
               preview: item.frontImage,
@@ -443,6 +482,8 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               fallback_used: fallbackUsed,
               fallback_reason: fallbackReason,
               market_value: c.market_value ?? null,
+              price_suspect: !!c.price_suspect,
+              price_suspect_reason: c.price_suspect_reason || null,
             }, ...prev].slice(0, 12));
             showToast && showToast(t('sports.autoAddedToast', {
               name: `${saved.card?.name || c.player} (${providerLabel})`,
@@ -451,8 +492,14 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             return;
           } catch (saveErr) {
             if (unmountedRef.current) return;
+            logSportsEvent('sports_review_queued', {
+              outcome: 'review',
+              reason: `save_error: ${saveErr.message || 'unknown'}`,
+              cardName: c.player || null,
+            });
             setReviewItems((prev) => [...prev, {
               id: item.id,
+              scanLogId,
               frontImage: item.frontImage,
               backImage: item.backImage,
               card: c,
@@ -466,9 +513,22 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
           }
         }
 
+        const reviewReasons = [];
+        if (!autoAddRef.current) reviewReasons.push('auto_add_off');
+        if (fallbackUsed) reviewReasons.push('fallback_used');
+        if (c.confidence !== 'high') reviewReasons.push(`confidence:${c.confidence || 'unknown'}`);
+        if (c.front_back_match === false) reviewReasons.push('front_back_mismatch');
+        if (!c.player) reviewReasons.push('no_player');
+        logSportsEvent('sports_review_queued', {
+          outcome: 'review',
+          reason: reviewReasons.join(', ') || 'review',
+          cardName: c.player || null,
+        });
+
         // Needs validation (medium/low confidence, front/back mismatch, fallback, or auto-add off)
         setReviewItems((prev) => [...prev, {
           id: item.id,
+          scanLogId,
           frontImage: item.frontImage,
           backImage: item.backImage,
           card: c,
@@ -533,11 +593,16 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
     if (!reviewForm || !reviewForm.player.trim()) return;
     setSavingReview(true);
     try {
+      const origCard = activeReviewItem?.card || {};
+      const origPrice = origCard.market_value != null ? String(origCard.market_value) : '';
+      const priceUnchanged = String(reviewForm.market_value ?? '') === origPrice;
       const { data: saved } = await sendJson('/api/sports/cards', 'POST', {
         ...reviewForm,
         quantity: Number(reviewForm.quantity) || 1,
         purchase_price: reviewForm.purchase_price === '' ? 0 : Number(reviewForm.purchase_price),
         market_value: reviewForm.market_value === '' ? null : Number(reviewForm.market_value),
+        price_suspect: priceUnchanged ? !!origCard.price_suspect : false,
+        price_suspect_reason: priceUnchanged ? (origCard.price_suspect_reason || '') : '',
         grade: reviewForm.grader !== 'Raw' && reviewForm.grade !== '' ? Number(reviewForm.grade) : null,
         frontImage: reviewForm.frontImage || undefined,
         backImage: reviewForm.backImage || undefined,
@@ -548,10 +613,12 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
         provider: activeReviewItem?.provider || 'manual',
         fallback_used: !!activeReviewItem?.fallback_used,
         market_value: reviewForm.market_value !== '' ? Number(reviewForm.market_value) : null,
+        price_suspect: !!saved.card?.price_suspect,
+        price_suspect_reason: saved.card?.price_suspect_reason || null,
       }, ...prev].slice(0, 12));
       showToast && showToast(t('sports.addedToast', { name: saved.card?.name || reviewForm.player }));
       onAddSuccess && onAddSuccess();
-      dismissReview(activeReviewId);
+      dismissReview(activeReviewId, { saved: true });
     } catch (err) {
       showToast && showToast(err.message || t('sports.errSave'));
     } finally {
@@ -592,7 +659,239 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   };
 
   const activeReviewItem = reviewItems.find((r) => r.id === activeReviewId) || null;
+
+  const startStackBacks = () => {
+    // Pause auto-scan when switching to Backs so the camera doesn't snap hands
+    // or the empty table while the user grabs and flips the stack.
+    setAutoScan(false);
+    lastCapturedSigRef.current = null;
+    autoArmed.current = true;
+    capturedQuad.current = null;
+    setStackPhase('backs');
+  };
+
+  // Bluetooth/hardware keyboard shortcuts (same layout as CameraScanner):
+  // Live camera: Space/Enter captures, P toggles Pause/Resume Auto, S toggles
+  // Stand Mode, R re-arms, B switches Stack Mode to Backs (paused), V opens
+  // first Needs Review item.
+  // Open review form: Enter (or Ctrl/Cmd+Enter inside fields) confirms & adds,
+  // 1-5 applies CardSight suggestions, F swaps front/back, D/Backspace discards,
+  // Esc closes.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.repeat || e.altKey) return;
+      if (openModals.length > 0) return;
+      const el = typeof document !== 'undefined' ? document.activeElement : null;
+      const inField = !!(el && typeof el.closest === 'function' && el.closest('input, select, textarea, [contenteditable="true"]'));
+
+      if (activeReviewId && activeReviewItem && reviewForm) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setActiveReviewId(null);
+          setReviewForm(null);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          if (!savingReview) confirmReview({ preventDefault: () => {} });
+          return;
+        }
+        if (e.ctrlKey || e.metaKey || inField) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (!savingReview) confirmReview({ preventDefault: () => {} });
+        } else if (e.key === 'd' || e.key === 'D' || e.key === 'Backspace') {
+          e.preventDefault();
+          dismissReview(activeReviewId);
+        } else if ((e.key === 'f' || e.key === 'F') && reviewForm.backImage) {
+          e.preventDefault();
+          setReviewForm((f) => (f ? { ...f, frontImage: f.backImage, backImage: f.frontImage } : f));
+        } else if (e.key >= '1' && e.key <= '5') {
+          const s = (activeReviewItem.suggestions || [])[Number(e.key) - 1];
+          if (s) {
+            e.preventDefault();
+            setReviewForm((f) => (f ? {
+              ...f,
+              sport: SPORTS.includes(s.sport) ? s.sport : f.sport,
+              player: s.player || f.player,
+              year: s.year || f.year,
+              brand: s.brand || f.brand,
+              set_name: s.set_name || f.set_name,
+              number: s.number || f.number,
+              team: s.team || f.team,
+              parallel: s.parallel || 'Base',
+              serial_number: s.serial_number || f.serial_number,
+              is_rookie: !!s.is_rookie,
+              is_auto: !!s.is_auto,
+              is_relic: !!s.is_relic,
+              cardsight_id: s.cardsight_id || '',
+            } : f));
+          }
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || inField) return;
+      if ((e.key === 'v' || e.key === 'V') && reviewItems.length > 0) {
+        e.preventDefault();
+        openReview(reviewItems[0]);
+        return;
+      }
+      if (!cameraActive) return;
+      if (captureModeRef.current === 'stack' && stackPhaseRef.current === 'pair') return;
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        if (el && typeof el.blur === 'function') el.blur();
+        captureCurrentCard(true);
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        setAutoScan((a) => !a);
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        toggleStandMode(!standModeRef.current);
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        lastCapturedSigRef.current = null;
+        rearmFromPill();
+      } else if ((e.key === 'b' || e.key === 'B') && captureModeRef.current === 'stack' && stackPhaseRef.current === 'fronts' && stackFrontsLenRef.current > 0) {
+        e.preventDefault();
+        startStackBacks();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraActive, activeReviewId, activeReviewItem, reviewForm, reviewItems, savingReview, captureCurrentCard, rearmFromPill]);
+
+  const { remoteCount } = useScanRemoteHost({
+    active: cameraActive && !remoteMode,
+    videoRef,
+    buildFramedCanvas,
+    state: {
+      mode: 'sports',
+      scanSport,
+      sports: SPORTS,
+      cardsightUsage,
+      autoAdd,
+      isTorchOn,
+      zoom,
+      zoomCaps,
+      exposure,
+      exposureCaps,
+      loading: queue.length > 0,
+      autoScan,
+      standMode,
+      captureMode,
+      stackPhase,
+      stackFrontsCount: stackFronts.length,
+      stackBacksCount: stackBacks.length,
+      queueLength: queue.length,
+      reviewCount: reviewItems.length,
+      activeReview: activeReviewItem && reviewForm ? {
+        player: reviewForm.player,
+        year: reviewForm.year,
+        brand: reviewForm.brand,
+        set_name: reviewForm.set_name,
+        number: reviewForm.number,
+        parallel: reviewForm.parallel,
+        hasBack: !!reviewForm.backImage,
+        suggestions: (activeReviewItem.suggestions || []).slice(0, 5).map((s) => ({
+          player: s.player, set_name: s.set_name, number: s.number,
+        })),
+      } : null,
+      recentScans: recent.slice(0, 6).map((r) => ({
+        id: r.id,
+        name: r.name,
+        image_url: r.preview || r.image_url,
+        price: r.market_value ?? r.price_trend ?? null,
+        price_currency: 'USD',
+        price_suspect: !!r.price_suspect,
+        price_suspect_reason: r.price_suspect_reason || null,
+      })),
+    },
+    onCommand: (cmd) => {
+      switch (cmd.type) {
+        case 'capture':
+          captureCurrentCard(true);
+          break;
+        case 'pause':
+          setAutoScan((a) => !a);
+          break;
+        case 'stand':
+          toggleStandMode(!standModeRef.current);
+          break;
+        case 'rearm':
+          lastCapturedSigRef.current = null;
+          rearmFromPill();
+          break;
+        case 'stack_backs':
+          if (captureModeRef.current === 'stack' && stackPhaseRef.current === 'fronts' && stackFrontsLenRef.current > 0) {
+            startStackBacks();
+          }
+          break;
+        case 'review_open':
+          if (reviewItems.length > 0) openReview(reviewItems[0]);
+          break;
+        case 'review_confirm':
+          if (activeReviewId && reviewForm && !savingReview) confirmReview({ preventDefault: () => {} });
+          break;
+        case 'review_discard':
+          if (activeReviewId) dismissReview(activeReviewId);
+          break;
+        case 'review_close':
+          setActiveReviewId(null);
+          setReviewForm(null);
+          break;
+        case 'review_swap':
+          if (reviewForm?.backImage) {
+            setReviewForm((f) => (f ? { ...f, frontImage: f.backImage, backImage: f.frontImage } : f));
+          }
+          break;
+        case 'review_suggestion': {
+          const s = (activeReviewItem?.suggestions || [])[cmd.payload?.index];
+          if (s && reviewForm) {
+            setReviewForm((f) => (f ? {
+              ...f,
+              sport: SPORTS.includes(s.sport) ? s.sport : f.sport,
+              player: s.player || f.player,
+              year: s.year || f.year,
+              brand: s.brand || f.brand,
+              set_name: s.set_name || f.set_name,
+              number: s.number || f.number,
+              team: s.team || f.team,
+              parallel: s.parallel || 'Base',
+              serial_number: s.serial_number || f.serial_number,
+              is_rookie: !!s.is_rookie,
+              is_auto: !!s.is_auto,
+              is_relic: !!s.is_relic,
+              cardsight_id: s.cardsight_id || '',
+            } : f));
+          }
+          break;
+        }
+        case 'set_setting': {
+          const { key, value } = cmd.payload || {};
+          if (key === 'sport' && SPORTS.includes(value)) setScanSport(value);
+          else if (key === 'autoAdd') setAutoAdd(!!value);
+          else if (key === 'captureMode' && (value === 'single' || value === 'stack')) {
+            setCaptureMode(value);
+            setStackPhase('fronts');
+          } else if (key === 'torch') toggleTorch();
+          else if (key === 'zoom' && Number.isFinite(Number(value))) changeZoom(Number(value));
+          else if (key === 'exposure' && Number.isFinite(Number(value))) changeExposure(Number(value));
+          break;
+        }
+        default:
+          break;
+      }
+    },
+  });
+
   const fieldLabelStyle = { display: 'block', fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.2rem' };
+
+  if (remoteMode) {
+    return <RemoteScannerPanel onClose={() => setRemoteMode(false)} />;
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
@@ -640,6 +939,28 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             <input type="checkbox" checked={standMode} onChange={(e) => toggleStandMode(e.target.checked)} />
             <span>{t('sports.standMode')}</span>
           </label>
+          {cardsightUsage && (
+            <span
+              title={`CardSight API calls this month (${cardsightUsage.month})`}
+              style={{
+                display: 'inline-flex', alignItems: 'center',
+                padding: '0.18rem 0.55rem', borderRadius: '999px', fontSize: '0.74rem', fontWeight: 600,
+                background: cardsightUsage.quotaExhausted || cardsightUsage.count >= cardsightUsage.limit
+                  ? 'rgba(239,68,68,0.18)'
+                  : cardsightUsage.count >= cardsightUsage.limit * 0.8
+                    ? 'rgba(251,191,36,0.18)'
+                    : 'var(--bg-secondary)',
+                color: cardsightUsage.quotaExhausted || cardsightUsage.count >= cardsightUsage.limit
+                  ? '#f87171'
+                  : cardsightUsage.count >= cardsightUsage.limit * 0.8
+                    ? '#fbbf24'
+                    : 'var(--text-secondary)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              CardSight: {cardsightUsage.count}/{cardsightUsage.limit}
+            </span>
+          )}
           {queue.length > 0 && (
             <span style={{
               display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
@@ -728,7 +1049,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                     type="button"
                     className="btn btn-primary"
                     style={{ fontSize: '0.8rem', padding: '0.4rem 0.7rem' }}
-                    onClick={() => setStackPhase('backs')}
+                    onClick={startStackBacks}
                   >
                     <span>{t('sports.nowScanBacks', { count: stackFronts.length })}</span>
                     <ArrowRight size={14} />
@@ -783,7 +1104,7 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                     type="button"
                     className="btn btn-secondary"
                     style={{ fontSize: '0.8rem', padding: '0.4rem 0.65rem' }}
-                    onClick={() => setStackPhase('backs')}
+                    onClick={startStackBacks}
                   >
                     <span>{t('sports.backToScanBacks')}</span>
                   </button>
@@ -822,16 +1143,26 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                   <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
                     {t(cameraErrorKey, { origin: window.location.origin, port: window.location.port || '80' })}
                   </p>
-                  <button type="button" className="btn btn-primary" onClick={startCamera}>
-                    <RefreshCw size={14} /> {t('scan.activateCamera')}
-                  </button>
+                  <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-primary" onClick={startCamera}>
+                      <RefreshCw size={14} /> {t('scan.activateCamera')}
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={(e) => { e.stopPropagation(); setRemoteMode(true); }}>
+                      <Wifi size={14} /> Remote Control
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div style={{ textAlign: 'center', padding: '2rem' }}>
                   <Camera size={44} style={{ color: 'var(--accent-red)', marginBottom: '0.8rem', opacity: 0.85 }} />
                   <p style={{ fontSize: '0.95rem', color: 'var(--text-primary)', marginBottom: '0.4rem' }}>{t('sports.liveReadyTitle')}</p>
                   <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1.2rem' }}>{t('sports.liveReadyHint')}</p>
-                  <button type="button" className="btn btn-primary">{t('scan.activateCamera')}</button>
+                  <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-primary">{t('scan.activateCamera')}</button>
+                    <button type="button" className="btn btn-secondary" onClick={(e) => { e.stopPropagation(); setRemoteMode(true); }}>
+                      <Wifi size={14} /> Remote Control
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -893,6 +1224,17 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                     <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: standPill.color }} />
                     <span>{standPill.label}</span>
                   </button>
+                )}
+                {remoteCount > 0 && (
+                  <div style={{
+                    position: 'absolute', bottom: '0.75rem', left: '0.75rem', zIndex: 12,
+                    display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+                    padding: '0.22rem 0.55rem', borderRadius: '999px',
+                    background: 'rgba(15, 23, 42, 0.82)', border: '1px solid rgba(34,197,94,0.45)',
+                    color: 'var(--type-grass)', fontSize: '0.7rem', fontWeight: 700,
+                  }}>
+                    <Wifi size={12} /> Remote linked
+                  </div>
                 )}
                 {scanFlash === 'capture' && <div className="scan-flash" />}
 
@@ -1366,8 +1708,11 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
                   </span>
                 )}
                 {c.market_value != null && c.market_value > 0 && (
-                  <span style={{ fontSize: '0.74rem', color: '#4ade80', fontWeight: 600 }}>
-                    ${Number(c.market_value).toFixed(2)}
+                  <span
+                    title={c.price_suspect ? `Questionable price (${c.price_suspect_reason || 'low sample / listing-skewed'})` : undefined}
+                    style={{ fontSize: '0.74rem', color: c.price_suspect ? '#fbbf24' : '#4ade80', fontWeight: 600 }}
+                  >
+                    ${Number(c.market_value).toFixed(2)}{c.price_suspect ? ' ⚠' : ''}
                   </span>
                 )}
               </div>

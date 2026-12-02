@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import Modal from '../Modal';
 import { X, RefreshCw, Search } from 'lucide-react';
 import { onActivateKey } from '../../utils/a11y';
@@ -17,6 +17,31 @@ function ScanMatchesModal({
   PICKER_PREVIEW, openQuickAdd, addLanguage, setShowAllMatches, setAutoScan,
 }) {
   const { t } = useT();
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = typeof document !== 'undefined' ? document.activeElement : null;
+      if (el && typeof el.closest === 'function' && el.closest('input, select, textarea, [contenteditable="true"]')) return;
+      if (e.key >= '1' && e.key <= '8') {
+        const visible = showAllMatches ? scanMatches : scanMatches.slice(0, PICKER_PREVIEW);
+        const card = visible[Number(e.key) - 1] || scanMatches[Number(e.key) - 1];
+        if (card) {
+          e.preventDefault();
+          openQuickAdd(card);
+        }
+      } else if (e.key === 'r' || e.key === 'R' || e.key === 'Backspace') {
+        e.preventDefault();
+        setScanMatches([]);
+        setScanStatus('');
+        autoArmed.current = true;
+        capturedQuad.current = null;
+        resolvedDupIdRef.current = null;
+        if (!stream || !cameraActive) startCamera();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
   return (
     <Modal onClose={dismissMatches} label={t('scan.identifiedTitle')} closeOnBackdrop={false} overlayClassName="modal-overlay modal-overlay--camera" className="glass-panel scan-suggestions-modal" style={{ maxWidth: '560px', width: '100%', display: 'flex', flexDirection: 'column', gap: '1.25rem', maxHeight: '90vh', overflowY: 'auto' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-glass)', paddingBottom: '0.75rem' }}>

@@ -8,10 +8,12 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const db = require('../db');
 const cardArt = require('../cardArt');
-const { cardsightFetch: sharedCardsightFetch } = require('../utils/cardsightRateLimit');
+const { cardsightFetch: sharedCardsightFetch, getMonthlyUsage: getCardSightUsage } = require('../utils/cardsightRateLimit');
 const { readQuantity } = require('../utils/requestBounds');
 const { CONDITIONS, isValidPrinting, GRADERS } = require('./collection/shared');
 
@@ -236,21 +238,49 @@ function medianPrice(values) {
 // least 2 exist; otherwise falls back to the median of all records (including
 // Buy It Now "fixed" asks).
 function summarizePricingRecords(records) {
-  if (!Array.isArray(records) || !records.length) return { price: null, sampleSize: 0, basis: null };
+  if (!Array.isArray(records) || !records.length) {
+    return { price: null, sampleSize: 0, basis: null, suspect: false, suspectReason: null };
+  }
   const auctions = records.filter(r => r?.listing_type === 'auction' && Number.isFinite(Number(r.price)) && Number(r.price) > 0);
   if (auctions.length >= 2) {
+    const aPrices = auctions.map(r => Number(r.price)).sort((a, b) => a - b);
+    const price = medianPrice(aPrices);
+    const spread = aPrices[0] > 0 ? aPrices[aPrices.length - 1] / aPrices[0] : 1;
+    const suspect = price >= 25 && spread >= 10;
     return {
-      price: medianPrice(auctions.map(r => Number(r.price))),
+      price,
       sampleSize: auctions.length,
       basis: 'sold_auctions',
+      suspect,
+      suspectReason: suspect ? `Wide auction spread ($${aPrices[0].toFixed(0)}–$${aPrices[aPrices.length - 1].toFixed(0)})` : null,
     };
   }
-  const allPrices = records.map(r => Number(r?.price)).filter(n => Number.isFinite(n) && n > 0);
-  if (!allPrices.length) return { price: null, sampleSize: 0, basis: null };
+  const allPrices = records.map(r => Number(r?.price)).filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  if (!allPrices.length) {
+    return { price: null, sampleSize: 0, basis: null, suspect: false, suspectReason: null };
+  }
+  const price = medianPrice(allPrices);
+  const basis = auctions.length ? 'mixed' : 'listings';
+  const minP = allPrices[0];
+  const maxP = allPrices[allPrices.length - 1];
+  let suspect = false;
+  let suspectReason = null;
+  if (allPrices.length <= 3 && price >= 15) {
+    suspect = true;
+    suspectReason = `Low sample (${allPrices.length} ${basis === 'listings' ? 'listing' : 'record'}${allPrices.length === 1 ? '' : 's'}, no sold auctions)`;
+  } else if (basis === 'listings' && price >= 25) {
+    suspect = true;
+    suspectReason = `Listings only (${allPrices.length} asking prices, no sold auctions)`;
+  } else if (minP > 0 && maxP / minP >= 10 && price >= 15) {
+    suspect = true;
+    suspectReason = `Wide listing spread ($${minP.toFixed(0)}–$${maxP.toFixed(0)})`;
+  }
   return {
-    price: medianPrice(allPrices),
+    price,
     sampleSize: allPrices.length,
-    basis: auctions.length ? 'mixed' : 'listings',
+    basis,
+    suspect,
+    suspectReason,
   };
 }
 
@@ -454,6 +484,14 @@ async function identifyWithCardSight({ front, sport, apiKey }) {
       return { ok: false, status: upstream.status, reason: `CardSight error (${detail})` };
     }
     const payload = await upstream.json();
+    const csDebug = {
+      httpStatus: upstream.status,
+      imageBytes: front.buffer.length,
+      mimeType: front.mimeType,
+      payloadKeys: payload && typeof payload === 'object' ? Object.keys(payload) : [],
+      detectedCount: payload?.detectedCount ?? null,
+      rawSummary: JSON.stringify(payload).slice(0, 1500),
+    };
     const detections = Array.isArray(payload?.detections) ? [...payload.detections] : [];
     if (!detections.length) {
       const detected = payload?.detectedCount;
@@ -461,6 +499,7 @@ async function identifyWithCardSight({ front, sport, apiKey }) {
         ok: false,
         status: 200,
         reason: detected === 0 ? 'CardSight detected no card in image' : 'CardSight found no catalog match',
+        csDebug,
       };
     }
     // zIndex 0 is closest to the camera; prefer foreground card with an identified player name.
@@ -488,9 +527,14 @@ async function identifyWithCardSight({ front, sport, apiKey }) {
       }
     }
 
-    return { ok: true, status: 200, card, suggestions };
+    return { ok: true, status: 200, card, suggestions, csDebug };
   } catch (err) {
-    return { ok: false, status: 502, reason: `CardSight unreachable (${cleanText(err.message, 120)})` };
+    return {
+      ok: false,
+      status: 502,
+      reason: `CardSight unreachable (${cleanText(err.message, 120)})`,
+      csDebug: { imageBytes: front.buffer.length, mimeType: front.mimeType, error: cleanText(err.message, 200) },
+    };
   }
 }
 
@@ -516,17 +560,21 @@ async function identifyWithGemini({ front, back, apiKey, model, hints = [] }) {
   }
   try {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const generationConfig = {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      // Disable internal thinking tokens on Gemini 2.5/3.x Flash models so
+      // simple card OCR responds in ~2-3s instead of spending 10-30s thinking.
+      ...(/^gemini-(?:2\.5|3)/i.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+    };
     const upstream = await fetchImpl(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-        },
+        generationConfig,
       }),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(45000),
     });
 
     if (!upstream.ok) {
@@ -560,10 +608,141 @@ router.get('/status', (req, res) => {
     gemini,
     provider,
     model,
+    cardsight_usage: cardsight ? getCardSightUsage() : null,
   });
 });
 
+// Cache CardSight release/set lookups per session so we only check each set once.
+const csSetCoverageCache = new Map(); // key -> { inCatalog, releaseName, releaseId, count }
+
+async function checkCardSightSetCoverage({ year, brand, setName, sport, apiKey }) {
+  const query = cleanText(setName || [year, brand].filter(Boolean).join(' '), 120);
+  if (!apiKey || !query) return null;
+  const seg = CARDSIGHT_SEGMENTS[String(sport || '').toLowerCase()] || '';
+  const yr = year && /^\d{4}/.test(String(year)) ? String(year).slice(0, 4) : '';
+  const cacheKey = `${seg}|${yr}|${query.toLowerCase()}`;
+  if (csSetCoverageCache.has(cacheKey)) return csSetCoverageCache.get(cacheKey);
+
+  const baseUrl = (cleanText(process.env.CARDSIGHT_BASE_URL, 200) || CARDSIGHT_DEFAULT_BASE).replace(/\/+$/, '');
+  try {
+    const qs = new URLSearchParams({ q: query, type: 'release', take: '5' });
+    if (yr) qs.set('year', yr);
+    if (seg) qs.set('segment', seg);
+    const resp = await cardsightFetch(`${baseUrl}/v1/catalog/search?${qs.toString()}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const items = Array.isArray(data?.releases) ? data.releases
+      : (Array.isArray(data?.results) ? data.results : (Array.isArray(data?.data) ? data.data : []));
+    const first = items[0] || null;
+    const result = {
+      inCatalog: items.length > 0,
+      count: items.length,
+      releaseName: first?.name || first?.releaseName || null,
+      releaseId: first?.id || null,
+    };
+    csSetCoverageCache.set(cacheKey, result);
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+function logCardSightCoverageAsync({ scanLogId, card, apiKey }) {
+  if (!apiKey || !card || (!card.set_name && !card.player)) return;
+  (async () => {
+    try {
+      const [setCov, cardHit] = await Promise.all([
+        checkCardSightSetCoverage({
+          year: card.year, brand: card.brand, setName: card.set_name, sport: card.sport, apiKey,
+        }),
+        lookupCardSightCatalogCard({
+          player: card.player, year: card.year, brand: card.brand,
+          setName: card.set_name, number: card.number, sport: card.sport, apiKey,
+        }),
+      ]);
+      const setInCatalog = setCov ? setCov.inCatalog : !!cardHit;
+      const cardInCatalog = !!cardHit;
+      const diagnosis = cardInCatalog
+        ? 'in_catalog_visual_miss'
+        : (setInCatalog ? 'set_exists_card_missing' : 'set_not_in_cardsight');
+      scanSessionLog.append({
+        type: 'cardsight_coverage',
+        scanLogId,
+        sport: card.sport || null,
+        year: card.year || null,
+        brand: card.brand || null,
+        setName: card.set_name || null,
+        player: card.player || null,
+        number: card.number || null,
+        setInCatalog,
+        matchedRelease: setCov?.releaseName || null,
+        cardInCatalog,
+        cardsightId: cardHit?.cardsight_id || null,
+        diagnosis,
+      });
+    } catch { /* non-critical diagnostic */ }
+  })();
+}
+
+// Save the last ~20 CardSight miss images to <dbDir>/debug-cardsight/ so we can
+// inspect the exact photo sent to CardSight vs the cropped front.
+function saveCardSightDebugImages(scanLogId, identifyImg, front) {
+  const lp = scanSessionLog.logPath();
+  if (!lp) return null;
+  try {
+    const dir = path.join(path.dirname(lp), 'debug-cardsight');
+    fs.mkdirSync(dir, { recursive: true });
+    const saved = {};
+    if (identifyImg?.buffer) {
+      const f = `${scanLogId}-identify.jpg`;
+      fs.writeFileSync(path.join(dir, f), identifyImg.buffer);
+      saved.identifyFile = f;
+    }
+    if (front?.buffer) {
+      const f = `${scanLogId}-front.jpg`;
+      fs.writeFileSync(path.join(dir, f), front.buffer);
+      saved.frontFile = f;
+    }
+    // Keep only the newest 40 files (~20 scans).
+    const files = fs.readdirSync(dir)
+      .map((name) => ({ name, mtime: fs.statSync(path.join(dir, name)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const old of files.slice(40)) {
+      try { fs.unlinkSync(path.join(dir, old.name)); } catch { /* ignore */ }
+    }
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function summarizeSportsCard(c) {
+  if (!c) return null;
+  return {
+    sport: c.sport || null,
+    player: c.player || null,
+    year: c.year || null,
+    brand: c.brand || null,
+    set_name: c.set_name || null,
+    number: c.number || null,
+    parallel: c.parallel || null,
+    confidence: c.confidence || null,
+    front_back_match: c.front_back_match ?? null,
+    cardsight_id: c.cardsight_id || null,
+    market_value: c.market_value ?? null,
+    price_basis: c.price_basis || null,
+    price_samples: c.price_samples ?? null,
+    price_suspect: c.price_suspect ?? null,
+    price_suspect_reason: c.price_suspect_reason || null,
+  };
+}
+
 router.post('/identify', async (req, res) => {
+  const startedAt = Date.now();
+  const scanLogId = crypto.randomBytes(6).toString('hex');
   const cardsightKey = cleanText(process.env.CARDSIGHT_API_KEY, 200);
   const geminiKey = cleanText(process.env.GEMINI_API_KEY, 200);
   if (!cardsightKey && !geminiKey) {
@@ -587,13 +766,20 @@ router.post('/identify', async (req, res) => {
   const preferredProvider = cleanText(req.body?.provider, 20).toLowerCase();
   const model = cleanText(process.env.GEMINI_VISION_MODEL, 80) || DEFAULT_MODEL;
 
+  let csResult = null;
+  let csMs = null;
+  let geminiMs = null;
+  let fallbackReason = '';
+
+  const logIdentify = () => {};
+
   // 1. Default to CardSight AI when configured (unless caller explicitly requested Gemini).
   // CardSight's own card detector works best with a small margin around the card
   // (`identifyImg`), while the tightly cropped `front` is saved as collection art.
-  let csResult = null;
-  let fallbackReason = '';
   if (cardsightKey && preferredProvider !== 'gemini') {
+    const csT0 = Date.now();
     csResult = await identifyWithCardSight({ front: identifyImg || front, sport: requestedSport, apiKey: cardsightKey });
+    csMs = Date.now() - csT0;
     const acceptable = csResult.ok
       && !!csResult.card.player
       && (csResult.card.confidence === 'high' || (!geminiKey && csResult.card.confidence === 'medium'));
@@ -612,14 +798,26 @@ router.post('/identify', async (req, res) => {
           csResult.card.market_value = priced.price;
           csResult.card.price_basis = priced.basis;
           csResult.card.price_samples = priced.sampleSize;
+          csResult.card.price_suspect = !!priced.suspect;
+          csResult.card.price_suspect_reason = priced.suspectReason || null;
         }
       }
+      const suggestions = csResult.suggestions || [];
+      logIdentify({
+        provider: 'cardsight',
+        model: 'cardsight',
+        fallbackUsed: false,
+        card: summarizeSportsCard(csResult.card),
+        suggestions: suggestions.slice(0, 5).map(summarizeSportsCard),
+      });
       return res.json({
+        scanLogId,
         provider: 'cardsight',
         model: 'cardsight',
         fallback_used: false,
         card: csResult.card,
-        suggestions: csResult.suggestions || [],
+        suggestions,
+        cardsight_usage: getCardSightUsage(),
       });
     }
     fallbackReason = csResult.ok
@@ -631,20 +829,41 @@ router.post('/identify', async (req, res) => {
   // 2. Fallback to Gemini Vision if CardSight wasn't configured or returned unacceptable info.
   const csSuggestions = csResult?.suggestions || [];
   if (geminiKey) {
+    const gemT0 = Date.now();
     const gemResult = await identifyWithGemini({ front, back, apiKey: geminiKey, model, hints: csSuggestions });
+    geminiMs = Date.now() - gemT0;
     if (gemResult.ok) {
+      logIdentify({
+        provider: 'gemini',
+        model,
+        fallbackUsed: !!csResult,
+        fallbackReason: fallbackReason || null,
+        card: summarizeSportsCard(gemResult.card),
+        suggestions: csSuggestions.slice(0, 5).map(summarizeSportsCard),
+      });
       return res.json({
+        scanLogId,
         provider: 'gemini',
         model,
         fallback_used: !!csResult,
         fallback_reason: fallbackReason || undefined,
         card: gemResult.card,
         suggestions: csSuggestions,
+        cardsight_usage: cardsightKey ? getCardSightUsage() : null,
       });
     }
     // If Gemini failed but CardSight at least returned a partial card, return that instead of erroring.
     if (csResult?.ok && csResult.card?.player) {
+      logIdentify({
+        provider: 'cardsight',
+        model: 'cardsight',
+        fallbackUsed: false,
+        fallbackReason: `gemini_failed:${gemResult.error || gemResult.status}`,
+        card: summarizeSportsCard(csResult.card),
+        suggestions: csSuggestions.slice(0, 5).map(summarizeSportsCard),
+      });
       return res.json({
+        scanLogId,
         provider: 'cardsight',
         model: 'cardsight',
         fallback_used: false,
@@ -652,12 +871,28 @@ router.post('/identify', async (req, res) => {
         suggestions: csSuggestions,
       });
     }
+    logIdentify({
+      provider: 'gemini',
+      model,
+      fallbackUsed: !!csResult,
+      fallbackReason: fallbackReason || null,
+      error: gemResult.error || `HTTP ${gemResult.status}`,
+      suggestions: csSuggestions.slice(0, 5).map(summarizeSportsCard),
+    });
     return res.status(gemResult.status).json({ error: gemResult.error });
   }
 
   // Only CardSight is configured and it returned a low-confidence result or error.
   if (csResult?.ok) {
+    logIdentify({
+      provider: 'cardsight',
+      model: 'cardsight',
+      fallbackUsed: false,
+      card: summarizeSportsCard(csResult.card),
+      suggestions: csSuggestions.slice(0, 5).map(summarizeSportsCard),
+    });
     return res.json({
+      scanLogId,
       provider: 'cardsight',
       model: 'cardsight',
       fallback_used: false,
@@ -666,6 +901,12 @@ router.post('/identify', async (req, res) => {
     });
   }
   const status = csResult?.status === 429 ? 429 : 502;
+  logIdentify({
+    provider: 'cardsight',
+    model: 'cardsight',
+    fallbackUsed: false,
+    error: csResult?.reason || 'CardSight identification failed.',
+  });
   return res.status(status).json({ error: csResult?.reason || 'CardSight identification failed.' });
 });
 
@@ -699,9 +940,10 @@ router.post('/price', async (req, res) => {
       if (saveCardId) {
         await db.run(
           `UPDATE card_cache
-              SET price_trend = ?, price_currency = 'USD', price_source = 'cardsight'
+              SET price_trend = ?, price_currency = 'USD', price_source = 'cardsight',
+                  price_suspect = ?, price_suspect_reason = ?
             WHERE id = ? AND game = 'sports'`,
-          [result.price, saveCardId]
+          [result.price, result.suspect ? 1 : 0, result.suspectReason || '', saveCardId]
         );
       }
       if (saveEntryId) {
@@ -720,6 +962,8 @@ router.post('/price', async (req, res) => {
     basis: result.basis,
     cardsight_id: result.cardsight_id,
     graded: result.graded,
+    price_suspect: !!result.suspect,
+    price_suspect_reason: result.suspectReason || null,
     source: 'cardsight',
   });
 });
@@ -826,6 +1070,8 @@ router.post('/cards', async (req, res) => {
 
     // If we resolved a CardSight UUID and no market value was entered yet, fetch pricing.
     let resolvedMarketValue = marketValue;
+    let priceSuspect = body.price_suspect === true || body.price_suspect === 1 ? 1 : 0;
+    let priceSuspectReason = priceSuspect ? cleanText(body.price_suspect_reason, 180) : '';
     if (resolvedMarketValue == null && cardsightId && cardsightKey) {
       const priced = await fetchCardSightPriceById({
         cardId: cardsightId,
@@ -833,7 +1079,11 @@ router.post('/cards', async (req, res) => {
         grade,
         apiKey: cardsightKey,
       }).catch(() => null);
-      if (priced?.price != null) resolvedMarketValue = priced.price;
+      if (priced?.price != null) {
+        resolvedMarketValue = priced.price;
+        priceSuspect = priced.suspect ? 1 : 0;
+        priceSuspectReason = priced.suspectReason || '';
+      }
     }
 
     let imageUrl = existing?.image_url || '';
@@ -876,23 +1126,29 @@ router.post('/cards', async (req, res) => {
                   types = ?,
                   image_url = COALESCE(NULLIF(?, ''), image_url),
                   image_url_back = COALESCE(NULLIF(?, ''), image_url_back),
-                  price_trend = CASE WHEN ? IS NOT NULL THEN ? ELSE price_trend END
+                  price_trend = CASE WHEN ? IS NOT NULL THEN ? ELSE price_trend END,
+                  price_suspect = CASE WHEN ? IS NOT NULL THEN ? ELSE price_suspect END,
+                  price_suspect_reason = CASE WHEN ? IS NOT NULL THEN ? ELSE price_suspect_reason END
             WHERE id = ?`,
           [
             displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
-            imageUrl, imageUrlBack, resolvedMarketValue, resolvedMarketValue, cardId,
+            imageUrl, imageUrlBack,
+            resolvedMarketValue, resolvedMarketValue,
+            resolvedMarketValue, priceSuspect,
+            resolvedMarketValue, priceSuspectReason,
+            cardId,
           ]
         );
       } else {
         await db.run(
           `INSERT INTO card_cache (
              id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
-             image_url, image_url_back, price_trend, price_currency, game, language
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', 'sports', 'English')`,
+             image_url, image_url_back, price_trend, price_currency, price_suspect, price_suspect_reason, game, language
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', ?, ?, 'sports', 'English')`,
           [
             cardId, displayName, sport, JSON.stringify(tags), JSON.stringify([sport]),
             parallel, setId, setName, number,
-            imageUrl, imageUrlBack, resolvedMarketValue || 0,
+            imageUrl, imageUrlBack, resolvedMarketValue || 0, priceSuspect, priceSuspectReason,
           ]
         );
       }
@@ -937,6 +1193,8 @@ router.post('/cards', async (req, res) => {
         rarity: parallel,
         image_url: imageUrl,
         image_url_back: imageUrlBack,
+        price_suspect: !!priceSuspect,
+        price_suspect_reason: priceSuspectReason || null,
         game: 'sports',
       },
     });
@@ -1391,7 +1649,11 @@ async function bulkPriceCardsightIds(csIds, { baseUrl, apiKey }) {
         const rawRecords = Array.isArray(item.data?.raw?.records) ? item.data.raw.records : [];
         const summary = summarizePricingRecords(rawRecords);
         if (summary.price != null && summary.price > 0) {
-          priceByCsId.set(item.card_id, summary.price);
+          priceByCsId.set(item.card_id, {
+            price: summary.price,
+            suspect: !!summary.suspect,
+            suspectReason: summary.suspectReason || '',
+          });
         }
       }
     } catch {
@@ -1570,14 +1832,17 @@ router.post('/sets/import-cardsight', async (req, res) => {
         const parallelsJson = parallels.length ? JSON.stringify(parallels) : '';
         const csCardId = UUID_RE.test(cleanText(c.id, 80)) ? cleanText(c.id, 80) : '';
         const imageUrl = csCardId ? `/api/card-art/cardsight/${encodeURIComponent(csCardId)}.jpg` : '';
-        const priceTrend = csCardId && priceByCsId.has(csCardId) ? priceByCsId.get(csCardId) : 0;
+        const priceEntry = csCardId && priceByCsId.has(csCardId) ? priceByCsId.get(csCardId) : null;
+        const priceTrend = priceEntry ? priceEntry.price : 0;
+        const priceSuspect = priceEntry?.suspect ? 1 : 0;
+        const priceSuspectReason = priceEntry?.suspectReason || '';
         if (priceTrend > 0) pricedCount += 1;
 
         await db.run(
           `INSERT INTO card_cache (
              id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
-             image_url, price_trend, price_currency, game, language, parallels_json
-           ) VALUES (?, ?, ?, ?, ?, 'Base', ?, ?, ?, ?, ?, 'USD', 'sports', 'English', ?)
+             image_url, price_trend, price_currency, price_suspect, price_suspect_reason, game, language, parallels_json
+           ) VALUES (?, ?, ?, ?, ?, 'Base', ?, ?, ?, ?, ?, 'USD', ?, ?, 'sports', 'English', ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              supertype = excluded.supertype,
@@ -1587,10 +1852,12 @@ router.post('/sets/import-cardsight', async (req, res) => {
              number = excluded.number,
              image_url = COALESCE(NULLIF(card_cache.image_url, ''), excluded.image_url),
              price_trend = CASE WHEN excluded.price_trend > 0 THEN excluded.price_trend ELSE card_cache.price_trend END,
+             price_suspect = CASE WHEN excluded.price_trend > 0 THEN excluded.price_suspect ELSE card_cache.price_suspect END,
+             price_suspect_reason = CASE WHEN excluded.price_trend > 0 THEN excluded.price_suspect_reason ELSE card_cache.price_suspect_reason END,
              parallels_json = CASE WHEN excluded.parallels_json <> '' THEN excluded.parallels_json ELSE card_cache.parallels_json END`,
           [
             cardId, player, sport, JSON.stringify(attrs), JSON.stringify([sport]),
-            setId, setName, number, imageUrl, priceTrend, parallelsJson,
+            setId, setName, number, imageUrl, priceTrend, priceSuspect, priceSuspectReason, parallelsJson,
           ]
         );
         count += 1;
@@ -1643,11 +1910,11 @@ router.post('/sets/:setId/refresh-prices', async (req, res) => {
     let priced = 0;
     await db.withTransaction(async () => {
       for (const [cardId, csId] of csIdByCardId) {
-        const price = priceByCsId.get(csId);
-        if (price != null && price > 0) {
+        const entry = priceByCsId.get(csId);
+        if (entry && entry.price > 0) {
           await db.run(
-            `UPDATE card_cache SET price_trend = ?, price_currency = 'USD' WHERE id = ?`,
-            [price, cardId]
+            `UPDATE card_cache SET price_trend = ?, price_currency = 'USD', price_suspect = ?, price_suspect_reason = ? WHERE id = ?`,
+            [entry.price, entry.suspect ? 1 : 0, entry.suspectReason || '', cardId]
           );
           priced += 1;
         }
@@ -1693,8 +1960,8 @@ router.post('/prices/refresh-owned', async (req, res) => {
     if (withCsId.length) {
       const priceByCsId = await bulkPriceCardsightIds(withCsId.map(x => x.csId), { baseUrl, apiKey });
       for (const { row, csId } of withCsId) {
-        const price = priceByCsId.get(csId);
-        if (price != null && price > 0) updates.set(row.id, price);
+        const entry = priceByCsId.get(csId);
+        if (entry && entry.price > 0) updates.set(row.id, entry);
       }
     }
 
@@ -1710,15 +1977,19 @@ router.post('/prices/refresh-owned', async (req, res) => {
         apiKey,
       });
       if (result?.price != null && result.price > 0) {
-        updates.set(row.id, result.price);
+        updates.set(row.id, {
+          price: result.price,
+          suspect: !!result.suspect,
+          suspectReason: result.suspectReason || '',
+        });
       }
     }
 
     await db.withTransaction(async () => {
-      for (const [cardId, price] of updates) {
+      for (const [cardId, entry] of updates) {
         await db.run(
-          `UPDATE card_cache SET price_trend = ?, price_currency = 'USD' WHERE id = ?`,
-          [price, cardId]
+          `UPDATE card_cache SET price_trend = ?, price_currency = 'USD', price_suspect = ?, price_suspect_reason = ? WHERE id = ?`,
+          [entry.price, entry.suspect ? 1 : 0, entry.suspectReason || '', cardId]
         );
       }
     });

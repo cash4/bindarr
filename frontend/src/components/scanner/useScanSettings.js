@@ -31,6 +31,18 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   // slide-in swap between captures.
   const [autoAddDuplicates, setAutoAddDuplicatesState] = useState(() => localStorage.getItem('scan_auto_add_dups') !== '0');
   const setAutoAddDuplicates = (on) => { setAutoAddDuplicatesState(on); localStorage.setItem('scan_auto_add_dups', on ? '1' : '0'); };
+  // Stand Mode: bypass browser corner detection and trigger a full guide-box
+  // capture once a card slides into view and settles (like Sports Stand Mode).
+  const [standMode, setStandModeState] = useState(() => localStorage.getItem('scan_stand_mode') === '1');
+  const setStandMode = (on) => { setStandModeState(on); localStorage.setItem('scan_stand_mode', on ? '1' : '0'); };
+  // AI / CardSight fallback when a card is not found in the local catalog.
+  // Default ON: retries full catalog first, then CardSight -> Gemini -> native TCG provider.
+  const [aiFallback, setAiFallbackState] = useState(() => localStorage.getItem('scan_ai_fallback') !== '0');
+  const setAiFallback = (on) => { setAiFallbackState(on); localStorage.setItem('scan_ai_fallback', on ? '1' : '0'); };
+  // Prefer regular MTG set printings over stamped prerelease / promo-pack twins
+  // (`p<code> #160p` / `160s`) when scanning without a Set Filter. Default ON.
+  const [preferMainSet, setPreferMainSetState] = useState(() => localStorage.getItem('scan_prefer_main_set') !== '0');
+  const setPreferMainSet = (on) => { setPreferMainSetState(on); localStorage.setItem('scan_prefer_main_set', on ? '1' : '0'); };
   // Crop + candidate diagnostics. Useful when a scan misidentifies a card and
   // nowhere near useful enough to occupy the screen the rest of the time.
   const [showDebug, setShowDebugState] = useState(() => localStorage.getItem('scan_debug') === '1');
@@ -129,14 +141,23 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   };
   const toggleCode = (code) => persistSets(hasCode(code) ? dropCodes(scanSetCodes, [code]) : [...scanSetCodes, code]);
   // Ticking a family takes its subsets with it; unticking drops the whole family.
-  // Untick one subset afterwards and the parent stays on — that is the "I am
-  // feeding the box but not the tokens" case this exists for.
+  // For MTG, leave prerelease/promo-pack subsets (`p<code>`, e.g. `pfin` for
+  // `fin`) unchecked by default — they share identical art with the main set
+  // and cause constant ambiguousPrinting ties on rares/mythics. Users can still
+  // tick a promo subset explicitly, and unticking the parent drops everything.
+  const isPromoSubset = (parentCode, child) => {
+    if (scanGame !== 'mtg') return false;
+    const p = String(parentCode || '').toLowerCase();
+    const c = String(child?.code || '').toLowerCase();
+    return (p && c === `p${p}`) || /\bpromos?\b/i.test(String(child?.name || ''));
+  };
   const toggleSetFamily = (s) => {
     const code = setScanCode(s);
-    const kids = (s.children || []).map(c => c.code);
+    const allKids = (s.children || []).map(c => c.code);
+    const defaultKids = (s.children || []).filter(c => !isPromoSubset(code, c)).map(c => c.code);
     persistSets(hasCode(code)
-      ? dropCodes(scanSetCodes, [code, ...kids])
-      : [...dropCodes(scanSetCodes, [code, ...kids]), code, ...kids]);
+      ? dropCodes(scanSetCodes, [code, ...allKids])
+      : [...dropCodes(scanSetCodes, [code, ...allKids]), code, ...defaultKids]);
   };
   // Sets the catalog knows about that the set table does not list at all. For
   // Pokemon that is 51 of 172 cached set ids (TCG Pocket, TCGdex-only numbering),
@@ -210,7 +231,7 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
 
   return {
     showDetectOutline, setShowDetectOutline, autoAdd, setAutoAdd,
-    autoAddDuplicates, setAutoAddDuplicates, showDebug, setShowDebug,
+    autoAddDuplicates, setAutoAddDuplicates, standMode, setStandMode, aiFallback, setAiFallback, preferMainSet, setPreferMainSet, showDebug, setShowDebug,
     showScanSettings, setShowScanSettings, minFill, setMinFill, minSteady, setMinSteady,
     scanDetail, setScanDetail, profile,
     scanGame, setScanGame, scanLang, setScanLang, scanPrinting, setScanPrinting,

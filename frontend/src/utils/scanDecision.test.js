@@ -59,9 +59,81 @@ test('a narrow embedding margin asks, whatever the names', () => {
 });
 
 test('a card the catalog does not know is never filed automatically', () => {
-  const d = scanDecision({ candidates: [cand('Pikachu', 'sv1', '25', 0.95), cand('Raichu', 'sv1', '26', 0.5)], verified: false, notInCatalog: true });
+  const d = scanDecision({ candidates: [cand('Pikachu', 'sv1', '25', 0.95), cand('Raichu', 'sv1', '26', 0.5)], verified: false, notInCatalog: true, gap: 0.06 });
   assert.equal(d.confident, true);
   assert.equal(d.confidentPick, false);
+  assert.equal(d.instantAutoAdd, false);
+  assert.equal(d.outcome, 'picker');
+  assert.match(d.reason, /not in catalog/i);
+});
+
+test('instantAutoAdd allows clear-lead embedding matches and guards close runner-ups', () => {
+  // Glare/sleeve match: 0.72 vs 0.44 (margin 0.28 >= 0.10) -> instant auto-add.
+  const clearLead = scanDecision({
+    candidates: [cand('Charizard', 'sv3', '125', 0.72), cand('Charmander', 'sv3', '26', 0.44)],
+    verified: false,
+    gap: 0.31,
+  });
+  assert.equal(clearLead.confidentPick, true);
+  assert.equal(clearLead.instantAutoAdd, true);
+  assert.equal(clearLead.outcome, 'auto');
+  assert.match(clearLead.reason, /clear lead/i);
+
+  // High absolute score with a clean margin (0.83 vs 0.76, margin 0.07 >= 0.05) -> instant auto-add.
+  const highClean = scanDecision({
+    candidates: [cand('Pikachu', 'sv1', '25', 0.83), cand('Raichu', 'sv1', '26', 0.76)],
+    verified: false,
+  });
+  assert.equal(highClean.instantAutoAdd, true);
+  assert.equal(highClean.outcome, 'auto');
+
+  // High score but close runner-up (0.83 vs 0.80, margin 0.03 < 0.05) -> confirm.
+  const closeRunner = scanDecision({
+    candidates: [cand('Pikachu', 'sv1', '25', 0.83), cand('Pichu', 'sv2', '30', 0.80)],
+    verified: false,
+  });
+  assert.equal(closeRunner.confidentPick, true);
+  assert.equal(closeRunner.instantAutoAdd, false);
+  assert.equal(closeRunner.outcome, 'confirm');
+  assert.match(closeRunner.reason, /close runner-up/i);
+
+  // Medium score with modest margin (0.73 vs 0.67, margin 0.06 < 0.08) -> confirm.
+  const modestMargin = scanDecision({
+    candidates: [cand('Pikachu', 'sv1', '25', 0.73), cand('Pichu', 'sv2', '30', 0.67)],
+    verified: false,
+  });
+  assert.equal(modestMargin.confidentPick, true);
+  assert.equal(modestMargin.instantAutoAdd, false);
+  assert.equal(modestMargin.outcome, 'confirm');
+
+  // Medium score with >= 0.08 lead (0.68 vs 0.59, margin 0.09 >= 0.08) -> instant auto-add.
+  const solidLead = scanDecision({
+    candidates: [cand('Bronzong', 'sv08', '127', 0.68), cand('Whiscash', 'ex13', '55', 0.59)],
+    verified: false,
+  });
+  assert.equal(solidLead.confidentPick, true);
+  assert.equal(solidLead.instantAutoAdd, true);
+  assert.equal(solidLead.outcome, 'auto');
+
+  // Borderline absolute score (0.58 < 0.62) even with wide margin -> confirm.
+  const borderlineScore = scanDecision({
+    candidates: [cand('Pikachu', 'sv1', '25', 0.58), cand('Raichu', 'sv1', '26', 0.40)],
+    verified: false,
+  });
+  assert.equal(borderlineScore.confidentPick, true);
+  assert.equal(borderlineScore.instantAutoAdd, false);
+  assert.equal(borderlineScore.outcome, 'confirm');
+
+  // Single candidate: no runner-up to measure margin, so require >= 0.80.
+  assert.equal(scanDecision({ candidates: [cand('Pikachu', 'sv1', '25', 0.82)], verified: false }).instantAutoAdd, true);
+  const singleMid = scanDecision({ candidates: [cand('Pikachu', 'sv1', '25', 0.72)], verified: false });
+  assert.equal(singleMid.confidentPick, true);
+  assert.equal(singleMid.instantAutoAdd, false);
+  assert.match(singleMid.reason, /single candidate/i);
+
+  // ORB verified path gates on >= 24 inliers.
+  assert.equal(scanDecision({ candidates: [cand('Island', 'm19', '264', 0, 24)], verified: true }).instantAutoAdd, true);
+  assert.equal(scanDecision({ candidates: [cand('Island', 'm19', '264', 0, 18)], verified: true }).instantAutoAdd, false);
 });
 
 test('sameCard matches by set and number, leading zeros aside', () => {

@@ -297,7 +297,9 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
         card.grader = grader;
         card.grade = grade === '' ? null : parseFloat(grade);
         card.cert_number = certNumber.trim() || null;
+        const mvChanged = marketValue !== (card.market_value == null ? '' : String(card.market_value));
         card.market_value = marketValue === '' ? null : parseFloat(marketValue);
+        if (mvChanged) card.market_value_source = marketValue === '' ? null : 'manual';
         // As the server stores it: UTC, without a zone.
         if (newAddedAt) card.added_at = newAddedAt.slice(0, 19).replace('T', ' ');
         // The server resolves this per printing on the next fetch; mirror it here so
@@ -355,6 +357,8 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
       card.price_currency = 'USD';
       card.market_value = body.market_value;
       card.market_value_source = 'CardSight';
+      card.price_suspect = !!body.price_suspect;
+      card.price_suspect_reason = body.price_suspect_reason || '';
       setMarketValue(String(body.market_value));
       showToast && showToast(t('sports.priceFoundToast', {
         price: Number(body.market_value).toFixed(2),
@@ -830,6 +834,19 @@ function CardInspectorModal({ card, onClose, onUpdate, onDeleted, showToast, onV
                   ) : activeCard.grader && activeCard.grader !== 'Raw' && (
                     <div style={{ fontSize: '0.62rem', color: 'var(--accent-yellow)', marginTop: '0.1rem', lineHeight: 1.35 }}>
                       {t('inspector.priceRawOnly')}
+                    </div>
+                  )}
+                  {!!activeCard.price_suspect && activeCard.market_value_source !== 'manual' && (
+                    <div
+                      style={{
+                        fontSize: '0.66rem',
+                        color: '#fbbf24',
+                        marginTop: '0.2rem',
+                        lineHeight: 1.35,
+                        fontWeight: 600,
+                      }}
+                    >
+                      ⚠ Questionable price ({activeCard.price_suspect_reason || 'low sample / listing-skewed'})
                     </div>
                   )}
                   {/* Printings are priced separately; conditions are not, by anyone

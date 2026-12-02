@@ -1042,6 +1042,14 @@ async function initDb() {
   await addColumns('sets', { default_finish: `TEXT DEFAULT ''` });
   await relaxCollectionPrintingConstraint();
 
+  // Flag questionably high / low-sample sports pricing estimates so the UI can
+  // warn the user in Collection and Card Inspector instead of treating skewed
+  // Buy-It-Now asking prices as verified comps.
+  await addColumns('card_cache', {
+    price_suspect: 'INTEGER DEFAULT 0',
+    price_suspect_reason: `TEXT DEFAULT ''`,
+  });
+
   // Last: this release has now brought the file up to date. Not written when a
   // step above throws, so the next boot still knows the migration is unfinished.
   await run(`PRAGMA user_version = ${releaseMarker(SCHEMA_RELEASE)}`);

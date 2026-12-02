@@ -11,13 +11,95 @@
 // low-priority calls (card art thumbnails) so interactive actions are never
 // starved by thumbnail loading.
 
+const fs = require('fs');
+const path = require('path');
+
 const MIN_INTERVAL_MS = 340; // ~2.9 req/s — safely under CardSight's 4 req/s sliding window
 const DEFAULT_429_BACKOFF_MS = 1500;
+const QUOTA_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour fail-fast cooldown on monthly quota exhaustion
+const QUOTA_ERROR_RE = /quota|monthly|credit|plan\s+limit|limit\s+exceeded|exceeded.*limit|billing|subscription/i;
+const DEFAULT_MONTHLY_LIMIT = 750;
 
 const highQueue = [];
 const lowQueue = [];
 let pumping = false;
 let nextAllowedAt = 0;
+let quotaExhaustedUntil = 0;
+
+function currentMonthKey() {
+  return new Date().toISOString().slice(0, 7); // YYYY-MM (UTC)
+}
+
+function usageFilePath() {
+  const dbPath = process.env.DB_PATH || path.join(__dirname, '..', '..', 'database', 'bindarr.db');
+  const dir = path.dirname(dbPath);
+  if (dir.startsWith('/tmp') || dir.startsWith('/var/tmp')) return null;
+  return path.join(dir, 'cardsight-usage.json');
+}
+
+let usageCache = null; // { month: 'YYYY-MM', count: number }
+
+function loadUsage() {
+  const month = currentMonthKey();
+  if (usageCache && usageCache.month === month) return usageCache;
+  let count = 0;
+  try {
+    const fp = usageFilePath();
+    if (fp && fs.existsSync(fp)) {
+      const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      if (raw && typeof raw[month] === 'number' && Number.isFinite(raw[month])) {
+        count = raw[month];
+      }
+    }
+  } catch {
+    // ignore read errors (e.g. device mode or first boot)
+  }
+  usageCache = { month, count };
+  return usageCache;
+}
+
+function recordCardSightCall() {
+  const u = loadUsage();
+  u.count += 1;
+  try {
+    const fp = usageFilePath();
+    if (!fp) return;
+    let data = {};
+    if (fs.existsSync(fp)) {
+      try { data = JSON.parse(fs.readFileSync(fp, 'utf8')) || {}; } catch { data = {}; }
+    }
+    data[u.month] = u.count;
+    fs.writeFileSync(fp, JSON.stringify(data, null, 2));
+  } catch {
+    // non-fatal
+  }
+}
+
+function getMonthlyUsage() {
+  const u = loadUsage();
+  const limit = Number(process.env.CARDSIGHT_MONTHLY_LIMIT) || DEFAULT_MONTHLY_LIMIT;
+  return {
+    month: u.month,
+    count: u.count,
+    limit,
+    quotaExhausted: isQuotaExhausted(),
+  };
+}
+
+function isQuotaExhausted() {
+  return Date.now() < quotaExhaustedUntil;
+}
+
+function resetQuotaCooldown() {
+  quotaExhaustedUntil = 0;
+}
+
+function makeQuotaResponse() {
+  return new Response(
+    JSON.stringify({ error: 'CardSight monthly quota exhausted — falling back to Gemini' }),
+    { status: 429, headers: { 'content-type': 'application/json', 'x-cardsight-quota-cooldown': '1' } }
+  );
+}
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -70,10 +152,35 @@ function pushBackoff(ms) {
  */
 async function cardsightFetch(url, options, { fetchFn = globalThis.fetch, priority = 'high', maxRetries = 4 } = {}) {
   const isMock = fetchFn !== globalThis.fetch;
+  if (!isMock && isQuotaExhausted()) {
+    return makeQuotaResponse();
+  }
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const resp = isMock
       ? await fetchFn(url, options)
-      : await enqueue(priority, () => fetchFn(url, options));
+      : await enqueue(priority, () => {
+        recordCardSightCall();
+        return fetchFn(url, options);
+      });
+
+    if (!isMock && (resp.status === 402 || resp.status === 429)) {
+      const retryAfterSec = Number(resp.headers?.get?.('retry-after'));
+      let quotaHit = resp.status === 402 || (Number.isFinite(retryAfterSec) && retryAfterSec > 30);
+      if (!quotaHit && typeof resp.clone === 'function') {
+        try {
+          const bodyText = await resp.clone().text();
+          if (QUOTA_ERROR_RE.test(bodyText)) quotaHit = true;
+        } catch {
+          // ignore clone/read failure
+        }
+      }
+      if (quotaHit) {
+        quotaExhaustedUntil = Date.now() + QUOTA_COOLDOWN_MS;
+        console.warn('CardSight monthly quota exhausted (HTTP %d) — bypassing CardSight for 60 minutes and failing over immediately.', resp.status);
+        return resp;
+      }
+    }
+
     if (resp.status !== 429 || attempt === maxRetries) return resp;
 
     const retryAfterSec = Number(resp.headers?.get?.('retry-after'));
@@ -88,4 +195,4 @@ async function cardsightFetch(url, options, { fetchFn = globalThis.fetch, priori
   return fetchFn(url, options);
 }
 
-module.exports = { cardsightFetch };
+module.exports = { cardsightFetch, isQuotaExhausted, resetQuotaCooldown, getMonthlyUsage };

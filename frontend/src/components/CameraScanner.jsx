@@ -1,12 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
-import { Camera, RefreshCw, AlertTriangle, X, Zap, ZapOff, Settings, ScanLine, SwitchCamera } from 'lucide-react';
+import { Camera, RefreshCw, AlertTriangle, X, Zap, ZapOff, Settings, ScanLine, SwitchCamera, Wifi, Upload } from 'lucide-react';
 import { getCardDisplayName } from '../utils/langHelper';
 import CardInspectorModal from './CardInspectorModal';
 import { useBackGuard } from '../utils/useBackGuard';
 import { onActivateKey, useEscape } from '../utils/a11y';
+import { openModals } from '../utils/modalBehavior';
 import { useMultiSelect } from '../utils/useMultiSelect';
 import { langName } from '../utils/languages';
 import { getPrintings, printingLabel } from '../utils/cardOptions';
+import { gameOptions } from '../utils/games';
 import { nextCamera } from '../utils/cameraPick';
 import { isDeviceMode } from '../apiBase';
 import { useT } from '../utils/i18n';
@@ -24,8 +26,18 @@ import ScanMatchesModal from './scanner/ScanMatchesModal';
 import RecentScans from './scanner/RecentScans';
 import ScanSettingsPanel from './scanner/ScanSettingsPanel';
 import QuickAddDrawer from './scanner/QuickAddDrawer';
+import RemoteScannerPanel from './scanner/RemoteScannerPanel';
+import { useScanRemoteHost } from './scanner/useScanRemoteHost';
 import { DetectOutline, AutoStatePill } from './scanner/LiveOverlays';
 import { SCAN_MATCH_MIN_SCORE, SCAN_MATCH_MIN_INLIERS } from './scanner/scanConstants';
+import { quadSignature, signatureDistance } from '../utils/cardSignature';
+
+const STAND_FULL_QUAD = [
+  { x: 0.08, y: 0.08 },
+  { x: 0.92, y: 0.08 },
+  { x: 0.92, y: 0.92 },
+  { x: 0.08, y: 0.92 },
+];
 
 // The camera scanner. Its parts live in ./scanner: the camera (useCameraStream),
 // the live detection loop and auto-capture (useScanPipeline), the settings
@@ -64,10 +76,49 @@ function CameraScanner({ onAddSuccess, showToast }) {
   // NOT persisted: every session starts scanning, so a pause is a pause and not a
   // setting the user has to remember undoing.
   const [autoScan, setAutoScan] = useState(true);
+  const [remoteMode, setRemoteMode] = useState(false);
+  // Manual / batch image upload state (for phone gallery photos or flatbed/ADF card scanners).
+  const uploadInputRef = useRef(null);
+  const uploadQueueRef = useRef([]);
+  const uploadRunningRef = useRef(false);
+  const uploadTotalRef = useRef(0);
+  const uploadDoneRef = useRef(0);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [uploadDragging, setUploadDragging] = useState(false);
+  const [uploadReviewQueue, setUploadReviewQueue] = useState([]);
+  const [approvingAllReview, setApprovingAllReview] = useState(false);
+  const [indexStatus, setIndexStatus] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer = null;
+    const poll = () => {
+      fetch('/api/scan-index-status')
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => {
+          if (cancelled || !d) return;
+          setIndexStatus(d.running ? d : null);
+          if (d.running) {
+            clearTimeout(timer);
+            timer = setTimeout(poll, 3000);
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    const onStarted = () => { clearTimeout(timer); poll(); };
+    window.addEventListener('bindarr:index-started', onStarted);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      window.removeEventListener('bindarr:index-started', onStarted);
+    };
+  }, []);
 
   const [debugHashImg, setDebugHashImg] = useState('');
   const [debugCandidates, setDebugCandidates] = useState([]);
   const [debugScoped, setDebugScoped] = useState(null); // set code if set-scoped, false if global, null if n/a
+  const [debugDecision, setDebugDecision] = useState(null); // { outcome: 'auto'|'confirm'|'picker', reason: string }
 
   // What is being scanned and how. Switching game or language makes the last
   // scan's diagnostics meaningless, and a language reset carries to the drawer.
@@ -77,14 +128,24 @@ function CameraScanner({ onAddSuccess, showToast }) {
       setDebugCandidates([]);
       setDebugHashImg('');
       setDebugScoped(null);
+      setDebugDecision(null);
     },
   });
-  const { profile, scanGame, scanLang, scanPrinting, setScanPrinting, scanSetParam, autoAdd, showScanSettings, showDebug } = settings;
+  const { profile, scanGame, scanLang, scanPrinting, setScanPrinting, scanSetParam, autoAdd, standMode, setStandMode, showScanSettings, showDebug } = settings;
   const guide = useGuideGesture();
+  const [standPill, setStandPill] = useState(null);
+  const standModeRef = useRef(standMode);
+  standModeRef.current = standMode;
+  const standCapturedSigRef = useRef(null);
+  const standDisarmRef = useRef(false);
 
   const currentScanId = useRef(0);
   const lastScanImgRef = useRef(null);
   const lastScanCroppedRef = useRef(false);
+  const lastScanLogIdRef = useRef(null);
+  const lastScanCandidatesRef = useRef([]);
+
+  const logScanEvent = () => {};
 
   // Auto-capture duplicate guard: a physical card lingers in frame across the
   // 3s auto-scan cycle. lastAddedId = the card just auto-added; a repeat match
@@ -176,6 +237,32 @@ function CameraScanner({ onAddSuccess, showToast }) {
   // cards at once.
   const [showAllMatches, setShowAllMatches] = useState(false);
   const PICKER_PREVIEW = 4;
+
+// Convert an uploaded image File (phone photo or flatbed/ADF card scanner JPEG/PNG)
+// into a reasonably sized JPEG data URL for /api/scan-match.
+async function fileToScanDataUrl(file, maxSide = 1200) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image'));
+      el.src = url;
+    });
+    const w = img.naturalWidth || img.width || 1;
+    const h = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const outW = Math.max(1, Math.round(w * scale));
+    const outH = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    canvas.getContext('2d').drawImage(img, 0, 0, outW, outH);
+    return canvas.toDataURL('image/jpeg', 0.88);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
   const [manualSearchText, setManualSearchText] = useState('');
   const [manualSearching, setManualSearching] = useState(false);
 
@@ -183,11 +270,13 @@ function CameraScanner({ onAddSuccess, showToast }) {
   const rearm = () => {
     autoArmed.current = true;
     capturedQuad.current = null;
+    standCapturedSigRef.current = null;
     resolvedDupIdRef.current = null;
   };
   // Back / Esc on the match picker and the duplicate prompt (their <Modal>s
   // own the back guard).
   const dismissMatches = () => {
+    logScanEvent('picker_dismissed');
     setScanMatches([]);
     rearm();
   };
@@ -224,6 +313,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
     setDebugHashImg('');
     setDebugCandidates([]);
     setDebugScoped(null);
+    setDebugDecision(null);
     lastAddedIdRef.current = null;
     resolvedDupIdRef.current = null;
     autoArmed.current = true;
@@ -296,7 +386,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
   // result too — used when the image match is confident and the printing is
   // unambiguous (only one printing, or the set code narrowed it to one). Ambiguous
   // MTG (many printings, no set code) still shows the picker.
-  const applyMatches = async (matches, notFoundMsg, autoSingle = false) => {
+  const applyMatches = async (matches, notFoundMsg, autoSingle = false, instantAutoAdd = false) => {
     setScanMatches(matches);
     setShowAllMatches(false);   // each scan's picker opens compact again
     if (matches.length === 0) {
@@ -324,6 +414,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
           // Repeat of the card just auto-added: could be a real second copy or
           // just the same card lingering. Make the user decide unless a real
           // slide-in swap was detected and auto-add duplicates is enabled.
+          logScanEvent('dup_prompt', { cardId: matches[0].id, cardName: matches[0].name });
           flow.setDupConfirmCard(matches[0]);
           flow.setDupQty(1);
           setScanMatches([]);
@@ -333,25 +424,27 @@ function CameraScanner({ onAddSuccess, showToast }) {
         // A different card is now in frame — clear the skip guard so the old
         // resolved-duplicate card is scannable again later.
         resolvedDupIdRef.current = null;
-        // countdown 0 (Turbo) OR a very high-confidence lock (ORB >= 24 inliers
-        // or CLIP >= 0.80 with clean margin): add immediately with a toast
-        // instead of holding a countdown modal with buttons on screen.
-        const matchMeta = matches[0].__match;
-        const veryHighConfidence = !!matchMeta && (
-          (Number(matchMeta.inliers) >= 24) || (Number(matchMeta.score) >= 0.80)
-        );
-        if (profile.countdown === 0 || veryHighConfidence) {
+        // countdown 0 (Turbo) OR a clear instantAutoAdd lock from scanDecision
+        // (high score with clean margin, or solidly above floor with a clear
+        // lead over #2): add immediately with a toast instead of holding the
+        // Confirm Match modal open.
+        if (profile.countdown === 0 || instantAutoAdd) {
+          logScanEvent('auto_added', { cardId: matches[0].id, cardName: matches[0].name, pickedRank: 1 });
           autoAddCard(matches[0]);
         } else {
           // Borderline match: hold open until the user confirms, edits,
           // picks an alternative printing, or cancels.
+          logScanEvent('confirm_prompt', { cardId: matches[0].id, cardName: matches[0].name });
           flow.setAutoAddTargetCard(matches[0]);
           flow.setAutoAddCountdown(null);
         }
         setScanMatches([]);
       } else {
+        logScanEvent('quick_add_opened', { cardId: matches[0].id, cardName: matches[0].name, pickedRank: 1 });
         openQuickAdd(matches[0]);
       }
+    } else if (matches.length > 0) {
+      logScanEvent('picker_shown', { cardId: matches[0].id, cardName: matches[0].name });
     }
   };
 
@@ -359,9 +452,10 @@ function CameraScanner({ onAddSuccess, showToast }) {
     if (loading || !videoRef.current || !cameraActive) return;
 
     // A manual capture consumes the card in frame exactly like an auto one, so
-    // it disarms too. Otherwise tapping the button and then holding the same
-    // card still would have auto-scan immediately fire a second scan of it.
+    // it disarms too (in both Auto and Stand Mode). Otherwise confirming a
+    // match while the card is still in the box would immediately re-capture it.
     autoArmed.current = false;
+    standDisarmRef.current = true;
     lastCaptureAt.current = Date.now();
     capturedQuad.current = lastRawQuad.current;
     capturedSig.current = lastSig.current;
@@ -414,7 +508,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
           // manual shutter on a frame the detector never read, or a card that has
           // since moved — would crop confidently around the wrong place.
           const fresh = bestFrame.current && (Date.now() - bestFrame.current.at) < 500;
-          const quad = fresh ? lastRawQuad.current : null;
+          const quad = !standModeRef.current && fresh ? lastRawQuad.current : null;
           const cropped = quad ? localDewarp(framedCanvas, quad) : null;
           const imageData = cropped || (() => {
             const up = document.createElement('canvas');
@@ -431,7 +525,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
             const resp = await fetch('/api/scan-match', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ game: scanGame, image: imageData, cropped: !!cropped, set: scanSetParam, lang: scanLang, recallK: profile.recallK, orb: profile.orb }),
+              body: JSON.stringify({ game: scanGame, image: imageData, cropped: !!cropped, set: scanSetParam, lang: scanLang, recallK: profile.recallK, orb: profile.orb, aiFallback: settings.aiFallback, preferMainSet: settings.preferMainSet }),
             });
             if (scanId !== currentScanId.current) return;
             // A 503 here is the server saying no catalog exists for this game and
@@ -457,7 +551,8 @@ function CameraScanner({ onAddSuccess, showToast }) {
             }
             if (resp.ok) {
               const match = await resp.json();
-              const { game: matchGame, verified, candidates, crop, scoped, notInCatalog, unresolvedPublished } = match;
+              const { game: matchGame, verified, candidates, crop, scoped, notInCatalog, unresolvedPublished, scanLogId } = match;
+              lastScanLogIdRef.current = scanLogId || null;
               console.log('Scan candidates:', matchGame, scanLang, scoped ? `(set-scoped ${scanSetParam})` : '(GLOBAL)', verified ? 'ORB' : 'CLIP', candidates);
               if (crop) setDebugHashImg(crop); // show the server's auto-cropped card
               setDebugScoped(scoped ? scanSetParam : false);
@@ -465,7 +560,13 @@ function CameraScanner({ onAddSuccess, showToast }) {
               // File the top card, or ask: confidence, a printing the image
               // cannot tell apart, a narrow margin, a card the catalog does not
               // know. The rules are scanner/scanDecision.js.
-              const { top, confidentPick } = scanDecision(match);
+              const decision = scanDecision(match);
+              const { top, confidentPick, instantAutoAdd } = decision;
+              const debugSummary = confidentPick && !instantAutoAdd && profile.countdown === 0
+                ? { outcome: 'auto', reason: decision.reason.replace(/^Confirm:/, 'Auto-add (Turbo):') }
+                : { outcome: decision.outcome, reason: decision.reason };
+              setDebugDecision(debugSummary);
+              logScanEvent('decision', debugSummary);
               if (candidates && candidates.length > 0) {
                 // Resolve the WHOLE ORB list to real cards, once, and use it for
                 // both outcomes. The confident path used to resolve only the top
@@ -484,7 +585,8 @@ function CameraScanner({ onAddSuccess, showToast }) {
                 if (wanted.some(c => !c.card)) setScanStatus(t('scan.fetchingCandidates'));
                 const resolved = await resolveCandidates(wanted, matchGame, scanLang);
                 if (scanId !== currentScanId.current) return;
-                const validCandidates = resolved.filter(Boolean);
+                const validCandidates = resolved.filter(Boolean).map(c => (match.aiFallback ? { ...c, _aiFallback: true } : c));
+                lastScanCandidatesRef.current = validCandidates;
                 // Remembered for the add drawer, which otherwise loses every
                 // alternative the moment a card is chosen.
                 flow.setLastMatches(validCandidates);
@@ -495,8 +597,12 @@ function CameraScanner({ onAddSuccess, showToast }) {
                   // rather than an undo after the fact.
                   if (confidentPick && sameCard(validCandidates[0], top)) {
                     flow.setAutoAddAlternatives(validCandidates.slice(1));
-                    await applyMatches([validCandidates[0]], '', true);
+                    await applyMatches([validCandidates[0]], '', true, instantAutoAdd);
                     return;
+                  }
+                  if (confidentPick) {
+                    setDebugDecision({ outcome: 'picker', reason: 'Picker: top candidate could not be resolved' });
+                    logScanEvent('top_unresolved');
                   }
                   flow.setAutoAddAlternatives([]);
                   await applyMatches(validCandidates, '', false);
@@ -540,6 +646,202 @@ function CameraScanner({ onAddSuccess, showToast }) {
   // so a modal/picker/drawer pauses the beat without restarting the interval.
   captureBlockedRef.current = isDrawerOpen || scanMatches.length > 0 || !!autoAddTargetCard || !!dupConfirmCard;
   loadingRef.current = loading;
+
+  const stopUploadBatch = () => {
+    uploadQueueRef.current = [];
+    uploadTotalRef.current = 0;
+    uploadDoneRef.current = 0;
+    setUploadProgress(null);
+    setScanStatus('');
+  };
+
+  const scanUploadedFile = async (file, { batchMode = false } = {}) => {
+    const scanId = ++currentScanId.current;
+    setLoading(true);
+    setScanStatus(batchMode
+      ? `Scanning ${file.name} (${uploadDoneRef.current + 1}/${uploadTotalRef.current})…`
+      : `Scanning ${file.name}…`);
+    try {
+      const imageData = await fileToScanDataUrl(file);
+      if (scanId !== currentScanId.current) return false;
+      setDebugHashImg(imageData);
+      lastScanImgRef.current = imageData;
+      lastScanCroppedRef.current = false;
+
+      const resp = await fetch('/api/scan-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          game: scanGame,
+          image: imageData,
+          cropped: false,
+          set: scanSetParam,
+          lang: scanLang,
+          recallK: profile.recallK,
+          orb: profile.orb,
+          aiFallback: settings.aiFallback,
+          preferMainSet: settings.preferMainSet,
+        }),
+      });
+      if (scanId !== currentScanId.current) return false;
+      if (!resp.ok) {
+        const j = await resp.json().catch(() => null);
+        setScanStatus(j?.notBuilt ? t('scan.catalogNotBuilt') : (j?.error || t('scan.scanFailed')));
+        signal('error');
+        return false;
+      }
+
+      const match = await resp.json();
+      const { game: matchGame, verified, candidates, crop, scoped, notInCatalog, scanLogId } = match;
+      lastScanLogIdRef.current = scanLogId || null;
+      if (crop) setDebugHashImg(crop);
+      setDebugScoped(scoped ? scanSetParam : false);
+      setDebugCandidates((candidates || []).map(c => ({ ...c, verified })));
+
+      const decision = scanDecision(match);
+      const { top, confidentPick, instantAutoAdd } = decision;
+      setDebugDecision({ outcome: decision.outcome, reason: decision.reason });
+      logScanEvent('decision', { outcome: decision.outcome, reason: decision.reason });
+
+      if (candidates && candidates.length > 0) {
+        const resolved = await resolveCandidates(candidates.slice(0, 8), matchGame, scanLang);
+        if (scanId !== currentScanId.current) return false;
+        const validCandidates = resolved.filter(Boolean).map(c => (match.aiFallback ? { ...c, _aiFallback: true } : c));
+        lastScanCandidatesRef.current = validCandidates;
+        flow.setLastMatches(validCandidates);
+
+        if (validCandidates.length > 0) {
+          // In multi-file batch mode, never pause mid-batch: auto-add confident
+          // local matches immediately, and queue anything needing review (ambiguous,
+          // AI fallback, or Auto-Add off) for batch approval afterwards.
+          if (batchMode) {
+            if (autoAdd && confidentPick && !match.aiFallback && sameCard(validCandidates[0], top)) {
+              await flow.autoAddCard(validCandidates[0]);
+              logScanEvent('auto_added', { cardId: validCandidates[0].id, cardName: validCandidates[0].name, pickedRank: 1 });
+            } else {
+              setUploadReviewQueue(prev => [...prev, {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                fileName: file.name,
+                preview: crop || imageData,
+                candidates: validCandidates,
+                reason: decision.reason,
+                aiProvider: match.aiProvider || null,
+              }]);
+            }
+            return false;
+          }
+          if (confidentPick && sameCard(validCandidates[0], top)) {
+            flow.setAutoAddAlternatives(validCandidates.slice(1));
+            await applyMatches([validCandidates[0]], '', true, instantAutoAdd);
+            return false;
+          }
+          if (notInCatalog) setScanStatus(t('scan.notInCatalog'));
+          await applyMatches(validCandidates, '', false);
+          return false;
+        }
+      }
+
+      if (batchMode) {
+        setUploadReviewQueue(prev => [...prev, {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          fileName: file.name,
+          preview: crop || imageData,
+          candidates: [],
+          reason: t('scan.noConfidentMatch'),
+          aiProvider: null,
+        }]);
+        return false;
+      }
+
+      setScanStatus(`${file.name}: ${t('scan.noConfidentMatch')}`);
+      signal('error');
+      return false;
+    } catch (err) {
+      console.error('Uploaded scan failed:', err);
+      showToast(`${file.name}: ${err.message || t('scan.scanFailed')}`);
+      return false;
+    } finally {
+      if (scanId === currentScanId.current) setLoading(false);
+    }
+  };
+
+  const approveReviewItem = async (item, card) => {
+    if (!card) return;
+    setUploadReviewQueue(prev => prev.filter(r => r.id !== item.id));
+    await flow.autoAddCard(card);
+  };
+
+  const approveAllReview = async () => {
+    const actionable = uploadReviewQueue.filter(r => r.candidates?.length > 0);
+    if (!actionable.length || approvingAllReview) return;
+    setApprovingAllReview(true);
+    try {
+      for (const item of actionable) {
+        await flow.autoAddCard(item.candidates[0]);
+        setUploadReviewQueue(prev => prev.filter(r => r.id !== item.id));
+      }
+      showToast(`Approved ${actionable.length} card${actionable.length === 1 ? '' : 's'}`);
+    } finally {
+      setApprovingAllReview(false);
+    }
+  };
+
+  const openReviewInPicker = (item) => {
+    setUploadReviewQueue(prev => prev.filter(r => r.id !== item.id));
+    lastScanImgRef.current = item.preview || null;
+    lastScanCroppedRef.current = false;
+    flow.setLastMatches(item.candidates || []);
+    setScanMatches(item.candidates || []);
+    setShowAllMatches(true);
+    setScanStatus(`${item.fileName}: ${item.reason || ''}`);
+  };
+
+  const dismissReviewItem = (id) => {
+    setUploadReviewQueue(prev => prev.filter(r => r.id !== id));
+  };
+
+  const drainUploadQueueRef = useRef(null);
+  const drainUploadQueue = async () => {
+    if (uploadRunningRef.current) return;
+    if (uploadQueueRef.current.length === 0) return;
+    uploadRunningRef.current = true;
+    try {
+      while (uploadQueueRef.current.length > 0) {
+        const file = uploadQueueRef.current.shift();
+        const total = uploadTotalRef.current;
+        setUploadProgress({ done: uploadDoneRef.current, total, currentName: file.name });
+        await scanUploadedFile(file, { batchMode: total > 1 });
+        uploadDoneRef.current += 1;
+        setUploadProgress({ done: uploadDoneRef.current, total, currentName: file.name });
+      }
+      if (uploadQueueRef.current.length === 0) {
+        const finishedTotal = uploadTotalRef.current;
+        uploadTotalRef.current = 0;
+        uploadDoneRef.current = 0;
+        setUploadProgress(null);
+        if (finishedTotal > 1) {
+          showToast(`Finished scanning ${finishedTotal} uploaded images`);
+        }
+      }
+    } finally {
+      uploadRunningRef.current = false;
+    }
+  };
+  drainUploadQueueRef.current = drainUploadQueue;
+
+  const enqueueUploadFiles = (fileList) => {
+    const files = Array.from(fileList || [])
+      .filter(f => f && (f.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif|avif|heic)$/i.test(f.name)))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    if (!files.length) {
+      showToast('Please select image files (JPG, PNG, WebP)');
+      return;
+    }
+    uploadQueueRef.current.push(...files);
+    uploadTotalRef.current += files.length;
+    setUploadProgress({ done: uploadDoneRef.current, total: uploadTotalRef.current, currentName: files[0].name });
+    drainUploadQueueRef.current?.();
+  };
   const {
     detectQuadStore, autoStateStore, detectStatsStore, detectorDown,
     autoArmed, capturedQuad, lastRawQuad, lastSig, capturedSig, changedFrames,
@@ -547,18 +849,157 @@ function CameraScanner({ onAddSuccess, showToast }) {
     lastCaptureAt, bestFrame, autoScanRef, minFillRef, minSteadyRef, showSettingsRef,
     frameWorthCapturing, refreshAutoState,
   } = useScanPipeline({
-    cameraActive, autoScan, videoRef, buildFramedCanvas,
+    cameraActive, autoScan: autoScan && !standMode, videoRef, buildFramedCanvas,
     handleCaptureRef, loadingRef, captureBlockedRef, resolvedDupIdRef, t,
   });
   frameWorthCaptureRef.current = frameWorthCapturing;
-  autoScanRef.current = autoScan;
+  autoScanRef.current = autoScan && !standMode;
   showSettingsRef.current = showScanSettings;
   minFillRef.current = settings.minFill;
   minSteadyRef.current = settings.minSteady;
+
+  // Stand / Slide Mode auto-capture loop: skips browser corner detection and
+  // watches guide-box appearance for a card sliding in and settling, then fires
+  // a full framed capture (cropped: false) — the same path as manual Capture.
+  useEffect(() => {
+    if (!cameraActive || !autoScan || !standMode) {
+      setStandPill(null);
+      return undefined;
+    }
+    const W = 120;
+    const H = 168;
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = W;
+    probeCanvas.height = H;
+    const ctx = probeCanvas.getContext('2d', { willReadFrequently: true });
+
+    let prevSig = null;
+    let baselineSig = null;
+    let steadyCount = 0;
+    let armed = false;
+    let sawMotion = false;
+
+    const timer = setInterval(() => {
+      if (loadingRef.current) {
+        setStandPill({ label: t('scan.autoScanning'), color: 'var(--accent-red)' });
+        return;
+      }
+      if (captureBlockedRef.current) {
+        setStandPill({ label: t('sports.standPaused'), color: '#fbbf24' });
+        return;
+      }
+      const v = videoRef.current;
+      const guideEl = document.querySelector('.scan-card-guide');
+      if (!v?.videoWidth || v.readyState < 2 || !guideEl) return;
+
+      const framed = buildFramedCanvas(v, guideEl, W);
+      if (!framed) return;
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(framed, 0, 0, W, H);
+      const { data } = ctx.getImageData(0, 0, W, H);
+      const sig = quadSignature(data, W, H, STAND_FULL_QUAD);
+
+      if (!sig) {
+        prevSig = null;
+        steadyCount = 0;
+        armed = true;
+        sawMotion = true;
+        standCapturedSigRef.current = null;
+        resolvedDupIdRef.current = null;
+        setStandPill({ label: t('sports.standWaiting'), color: 'rgba(255,255,255,0.65)' });
+        return;
+      }
+
+      const frameDiff = prevSig ? signatureDistance(prevSig, sig) : 1;
+      prevSig = sig;
+
+      if (frameDiff >= 0.14) {
+        sawMotion = true;
+        steadyCount = 0;
+        setStandPill({ label: t('sports.standSettling'), color: '#fbbf24' });
+        return;
+      }
+      if (frameDiff < 0.08) {
+        steadyCount += 1;
+      } else {
+        steadyCount = 0;
+        setStandPill({ label: t('sports.standSettling'), color: '#fbbf24' });
+        return;
+      }
+
+      // First settled frame after activating Stand Mode is the empty scanning
+      // box baseline — learn it instead of photographing the empty box.
+      if (!baselineSig) {
+        if (steadyCount >= 2) {
+          baselineSig = sig;
+          armed = true;
+          sawMotion = false;
+          steadyCount = 0;
+        }
+        setStandPill({ label: t('sports.standWaiting'), color: 'rgba(255,255,255,0.65)' });
+        return;
+      }
+
+      // Empty box returned (card removed) — re-arm and wait for the next card.
+      if (signatureDistance(baselineSig, sig) < 0.10) {
+        armed = true;
+        sawMotion = false;
+        steadyCount = 0;
+        standCapturedSigRef.current = null;
+        resolvedDupIdRef.current = null;
+        setStandPill({ label: t('sports.standWaiting'), color: 'rgba(255,255,255,0.65)' });
+        return;
+      }
+
+      // Sync with any manual/remote capture so Stand Mode stays disarmed on
+      // the card just captured until it is removed or replaced.
+      if (standDisarmRef.current) {
+        standDisarmRef.current = false;
+        armed = false;
+        sawMotion = false;
+        steadyCount = 0;
+        if (!standCapturedSigRef.current && sig) {
+          standCapturedSigRef.current = sig;
+        }
+      }
+
+      const lastCap = standCapturedSigRef.current;
+      const distFromLast = lastCap ? signatureDistance(lastCap, sig) : 1;
+
+      if (!armed) {
+        if (distFromLast >= 0.14 || sawMotion) {
+          armed = true;
+          resolvedDupIdRef.current = null;
+        } else {
+          setStandPill({ label: t('sports.standNextCard'), color: '#fbbf24' });
+          return;
+        }
+      }
+
+      if (armed && steadyCount >= 2 && (distFromLast >= 0.14 || sawMotion)) {
+        const now = Date.now();
+        if (now - lastCaptureAt.current >= 1000) {
+          standCapturedSigRef.current = sig;
+          rearmedBySlide.current = sawMotion;
+          armed = false;
+          sawMotion = false;
+          steadyCount = 0;
+          setStandPill({ label: t('sports.standCaptured'), color: 'var(--type-grass)' });
+          handleCaptureRef.current?.();
+        }
+      } else if (armed) {
+        setStandPill({ label: t('sports.standReady'), color: 'var(--type-grass)' });
+      }
+    }, 200);
+
+    return () => clearInterval(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraActive, autoScan, standMode, t]);
   // The "Next card" tap on the auto-scan pill: re-arm on whatever is in frame.
   const rearmFromPill = useStableCallback(() => {
     autoArmed.current = true;
     capturedQuad.current = null;
+    standCapturedSigRef.current = null;
     resolvedDupIdRef.current = null;
     refreshAutoState();
   });
@@ -610,6 +1051,54 @@ function CameraScanner({ onAddSuccess, showToast }) {
 
   useEscape(isDrawerOpen, closeDrawer);
 
+  // Bluetooth/hardware keyboard shortcuts while the live camera is active and
+  // no modal/drawer is open: Space/Enter captures, P toggles Scanning, S toggles
+  // Stand Mode, R re-arms. Ignored while typing in any input/select/textarea.
+  useEffect(() => {
+    if (!cameraActive) return undefined;
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (captureBlockedRef.current || inspectorEntry || openModals.length > 0) return;
+      const el = typeof document !== 'undefined' ? document.activeElement : null;
+      if (el && typeof el.closest === 'function' && el.closest('input, select, textarea, [contenteditable="true"]')) {
+        return;
+      }
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        if (el && typeof el.blur === 'function') el.blur();
+        handleCaptureRef.current?.();
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        setAutoScan((prev) => {
+          const next = !prev;
+          if (next) {
+            autoArmed.current = true;
+            capturedQuad.current = null;
+            standCapturedSigRef.current = null;
+            resolvedDupIdRef.current = null;
+          } else {
+            autoStateStore.set(null);
+            if (loadingRef.current) handleCancelScan();
+          }
+          return next;
+        });
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        const next = !standModeRef.current;
+        setStandMode(next);
+        standCapturedSigRef.current = null;
+        if (next) setAutoScan(true);
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        standCapturedSigRef.current = null;
+        rearmFromPill();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraActive, inspectorEntry]);
+
   const removeRecentTile = (entryId) => setRecentScans(prev => prev.filter(s => s.entry_id !== entryId));
   // Tap: open the inspector, unless a long-press just armed selection or we're
   // already selecting (then toggle). Long-press + bulk actions come from the hook.
@@ -622,24 +1111,295 @@ function CameraScanner({ onAddSuccess, showToast }) {
   // Handlers for the memoized panels below, stable across renders so a scanner
   // render does not re-render a panel whose own props did not change.
   const stable = useStableHandlers({
-    cancelAutoAdd: flow.cancelAutoAdd, autoAddCard, openQuickAdd, dismissDupConfirm: flow.dismissDupConfirm, showToast,
-    dismissMatches, startCamera, handleManualSearch, activateRecent,
+    cancelAutoAdd: () => {
+      logScanEvent('confirm_cancelled', autoAddTargetCard ? { cardId: autoAddTargetCard.id, cardName: autoAddTargetCard.name } : {});
+      flow.cancelAutoAdd();
+    },
+    autoAddCard: (card, qty, overrides) => {
+      if (autoAddTargetCard) {
+        logScanEvent('confirm_accepted', { cardId: card?.id, cardName: card?.name, pickedRank: 1 });
+      }
+      return autoAddCard(card, qty, overrides);
+    },
+    openQuickAdd: (card) => {
+      const idx = lastScanCandidatesRef.current.findIndex(c => c.id === card?.id);
+      logScanEvent('card_picked', { cardId: card?.id, cardName: card?.name, pickedRank: idx >= 0 ? idx + 1 : null });
+      openQuickAdd(card);
+    },
+    dismissDupConfirm: flow.dismissDupConfirm,
+    showToast,
+    dismissMatches,
+    startCamera,
+    handleManualSearch: (e) => {
+      logScanEvent('manual_search', { reason: manualSearchText.trim() });
+      return handleManualSearch(e);
+    },
+    activateRecent,
+  });
+
+  const compactCard = (c) => (c ? {
+    id: c.entry_id || c.id,
+    card_id: c.id,
+    name: c.name,
+    number: c.number,
+    set_name: c.set_name,
+    image_url: c.image_url,
+    price: c.purchase_price > 0 ? c.purchase_price : (c.price_trend ?? null),
+    price_currency: c.price_currency || 'USD',
+  } : null);
+
+  const { remoteCount } = useScanRemoteHost({
+    active: cameraActive && !remoteMode,
+    videoRef,
+    buildFramedCanvas,
+    state: {
+      mode: 'tcg',
+      scanGame,
+      scanPrinting,
+      scanSetCodes: settings.scanSetCodes,
+      autoAdd,
+      autoAddDuplicates: settings.autoAddDuplicates,
+      aiFallback: settings.aiFallback,
+      preferMainSet: settings.preferMainSet,
+      scanDetail: settings.scanDetail,
+      isTorchOn,
+      zoom: camera.zoom,
+      zoomCaps: camera.zoomCaps,
+      exposure: camera.exposure,
+      exposureCaps: camera.exposureCaps,
+      games: gameOptions().map((g) => ({ value: g.value, label: g.label })),
+      printings: getPrintings(scanGame).map((p) => ({ value: p.value, label: printingLabel(t, p.value, scanGame) })),
+      sets: settings.treeSets.slice(0, 400).map((s) => ({ code: settings.setScanCode(s), name: s.name })),
+      loading,
+      autoScan,
+      standMode,
+      scanStatus,
+      debugDecision,
+      confirmCard: compactCard(autoAddTargetCard),
+      confirmAlternatives: (flow.autoAddAlternatives || []).slice(0, 7).map(compactCard),
+      dupCard: compactCard(dupConfirmCard),
+      dupQty: flow.dupQty,
+      pickerMatches: scanMatches.slice(0, 8).map(compactCard),
+      drawerCard: isDrawerOpen ? compactCard(flow.selectedCard) : null,
+      recentScans: recentScans.slice(0, 6).map(compactCard),
+    },
+    onCommand: (cmd) => {
+      switch (cmd.type) {
+        case 'capture':
+          handleCaptureRef.current?.();
+          break;
+        case 'pause':
+          setAutoScan((prev) => {
+            const next = !prev;
+            if (next) {
+              autoArmed.current = true;
+              capturedQuad.current = null;
+              standCapturedSigRef.current = null;
+              resolvedDupIdRef.current = null;
+            } else {
+              autoStateStore.set(null);
+              if (loadingRef.current) handleCancelScan();
+            }
+            return next;
+          });
+          break;
+        case 'stand': {
+          const next = !standModeRef.current;
+          setStandMode(next);
+          standCapturedSigRef.current = null;
+          if (next) setAutoScan(true);
+          break;
+        }
+        case 'rearm':
+          standCapturedSigRef.current = null;
+          rearmFromPill();
+          break;
+        case 'approve':
+          if (autoAddTargetCard) {
+            const card = autoAddTargetCard;
+            flow.setAutoAddTargetCard(null);
+            flow.setAutoAddCountdown(null);
+            flow.setAutoAddAlternatives([]);
+            logScanEvent('confirm_accepted', { cardId: card.id, cardName: card.name, pickedRank: 1 });
+            autoAddCard(card);
+          }
+          break;
+        case 'cancel':
+          if (autoAddTargetCard) {
+            logScanEvent('confirm_cancelled', { cardId: autoAddTargetCard.id, cardName: autoAddTargetCard.name });
+            flow.cancelAutoAdd();
+          }
+          break;
+        case 'pick_alt': {
+          const alt = (flow.autoAddAlternatives || [])[cmd.payload?.index];
+          if (alt) {
+            flow.setAutoAddTargetCard(null);
+            flow.setAutoAddCountdown(null);
+            flow.setAutoAddAlternatives([]);
+            stable.openQuickAdd(alt);
+          }
+          break;
+        }
+        case 'dup_add':
+          if (dupConfirmCard) {
+            const card = dupConfirmCard;
+            const qty = flow.dupQty;
+            resolvedDupIdRef.current = card.id;
+            flow.setDupConfirmCard(null);
+            autoAddCard(card, qty);
+          }
+          break;
+        case 'dup_qty':
+          flow.setDupQty((q) => Math.max(1, Math.min(99, q + (Number(cmd.payload?.delta) || 0))));
+          break;
+        case 'dup_discard':
+          if (dupConfirmCard) {
+            resolvedDupIdRef.current = dupConfirmCard.id;
+            flow.setDupConfirmCard(null);
+            showToast(t('scan.discardedRepeat'));
+          }
+          break;
+        case 'pick': {
+          const card = scanMatches[cmd.payload?.index];
+          if (card) stable.openQuickAdd(card);
+          break;
+        }
+        case 'dismiss_picker':
+          dismissMatches();
+          break;
+        case 'drawer_submit':
+          if (isDrawerOpen && flow.selectedCard) flow.handleSubmit({ preventDefault: () => {} });
+          break;
+        case 'drawer_close':
+          if (isDrawerOpen) closeDrawer();
+          break;
+        case 'set_setting': {
+          const { key, value } = cmd.payload || {};
+          if (key === 'game' && typeof value === 'string') settings.setScanGame(value);
+          else if (key === 'printing') setScanPrinting(value || '');
+          else if (key === 'toggleSet' && typeof value === 'string') settings.toggleCode(value);
+          else if (key === 'clearSets') settings.persistSets([]);
+          else if (key === 'autoAdd') settings.setAutoAdd(!!value);
+          else if (key === 'autoAddDuplicates') settings.setAutoAddDuplicates(!!value);
+          else if (key === 'aiFallback') settings.setAiFallback(!!value);
+          else if (key === 'preferMainSet') settings.setPreferMainSet(!!value);
+          else if (key === 'scanDetail' && Number.isFinite(Number(value))) settings.setScanDetail(Number(value));
+          else if (key === 'torch') toggleTorch();
+          else if (key === 'zoom' && Number.isFinite(Number(value))) camera.changeZoom(Number(value));
+          else if (key === 'exposure' && Number.isFinite(Number(value))) camera.changeExposure(Number(value));
+          break;
+        }
+        default:
+          break;
+      }
+    },
   });
 
   return (
     <div className="scanner-container">
+      {remoteMode ? (
+        <RemoteScannerPanel onClose={() => setRemoteMode(false)} />
+      ) : (
+      <>
 
 
+
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={(e) => {
+          if (e.target.files?.length) enqueueUploadFiles(e.target.files);
+          e.target.value = '';
+        }}
+        style={{ display: 'none' }}
+      />
+
+      {/* Active Scan Context Banner (always visible so you know what game/set/finish is armed) */}
+      {(() => {
+        const activeGameLabel = gameOptions().find(g => g.value === scanGame)?.label || scanGame.toUpperCase();
+        const setCount = settings.scanSetCodes.length;
+        const singleSet = setCount === 1
+          ? settings.treeSets.find(s => settings.setScanCode(s) === settings.scanSetCodes[0])
+          : null;
+        const setSummary = setCount === 0
+          ? 'All sets'
+          : (setCount === 1 ? (singleSet?.name || settings.scanSetCodes[0].toUpperCase()) : `${setCount} sets`);
+        const finishSummary = scanPrinting ? printingLabel(t, scanPrinting, scanGame) : t('scan.auto');
+        const pillStyle = {
+          display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+          padding: '0.15rem 0.5rem', borderRadius: '999px',
+          background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)',
+          fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-primary)',
+        };
+        return (
+          <button
+            type="button"
+            onClick={() => settings.setShowScanSettings(s => !s)}
+            title="Click to adjust scan settings"
+            className="glass-panel"
+            style={{
+              width: '100%', padding: '0.5rem 0.75rem', cursor: 'pointer', textAlign: 'left',
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap',
+              border: '1px solid var(--border-glass)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+              <span style={{ ...pillStyle, background: 'rgba(239,68,68,0.18)', borderColor: 'rgba(239,68,68,0.4)', color: '#fff' }}>
+                {activeGameLabel}
+              </span>
+              <span style={pillStyle}>
+                Set: {setSummary}
+              </span>
+              <span style={pillStyle}>
+                Finish: {finishSummary}
+              </span>
+              {scanLang !== 'en' && (
+                <span style={pillStyle}>{langName(scanLang)}</span>
+              )}
+              <span style={{ ...pillStyle, color: autoAdd ? '#4ade80' : 'var(--text-muted)' }}>
+                Auto-Add: {autoAdd ? 'ON' : 'OFF'}
+              </span>
+              <span style={{ ...pillStyle, color: settings.aiFallback ? '#60a5fa' : 'var(--text-muted)' }}>
+                AI Fallback: {settings.aiFallback ? 'ON' : 'OFF'}
+              </span>
+              {indexStatus?.running && (
+                <span style={{ ...pillStyle, background: 'rgba(251,191,36,0.18)', borderColor: 'rgba(251,191,36,0.45)', color: '#fbbf24' }}>
+                  Indexing {indexStatus.sets?.length ? indexStatus.sets.join(', ').toUpperCase() : indexStatus.game}
+                  {indexStatus.total > 0 ? ` (${indexStatus.done}/${indexStatus.total})` : '…'}
+                </span>
+              )}
+            </div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+              <Settings size={12} /> Settings
+            </span>
+          </button>
+        );
+      })()}
 
       {/* Camera Window */}
       {!cameraActive ? (
+        <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         <div
           className="camera-preview-wrapper"
-          style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+          style={{
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+            border: uploadDragging ? '2px dashed var(--accent-yellow)' : undefined,
+            background: uploadDragging ? 'rgba(251, 191, 36, 0.08)' : undefined,
+          }}
           role="button"
           tabIndex={0}
           onClick={startCamera}
           onKeyDown={onActivateKey(startCamera)}
+          onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setUploadDragging(true); }}
+          onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); setUploadDragging(false); }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setUploadDragging(false);
+            if (e.dataTransfer?.files?.length) enqueueUploadFiles(e.dataTransfer.files);
+          }}
         >
           {cameraErrorKey ? (
             <div style={{ textAlign: 'center', padding: '2rem' }}>
@@ -647,20 +1407,69 @@ function CameraScanner({ onAddSuccess, showToast }) {
               <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1.5rem' }}>
                 {t(cameraErrorKey, { origin: window.location.origin, port: window.location.port || '80' })}
               </p>
-              <button className="btn btn-primary" onClick={startCamera}>
-                <RefreshCw size={14} /> Retry Camera
-              </button>
+              <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                <button className="btn btn-primary" onClick={startCamera}>
+                  <RefreshCw size={14} /> Retry Camera
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={(e) => { e.stopPropagation(); uploadInputRef.current?.click(); }}>
+                  <Upload size={14} /> Upload Image(s)
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={(e) => { e.stopPropagation(); setRemoteMode(true); }}>
+                  <Wifi size={14} /> Remote Control
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${showScanSettings ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={(e) => { e.stopPropagation(); settings.setShowScanSettings(s => !s); }}
+                  title={t('scan.settingsHint')}
+                  aria-label={t('scan.settings')}
+                >
+                  <Settings size={15} />
+                </button>
+              </div>
             </div>
           ) : (
             <div style={{ textAlign: 'center', padding: '2rem' }}>
               <Camera size={48} style={{ color: 'var(--accent-red)', marginBottom: '1rem', opacity: 0.8 }} />
               <p style={{ fontSize: '0.95rem', color: 'var(--text-primary)', marginBottom: '0.5rem' }}>{t('scan.readyTitle')}</p>
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1.5rem' }}>{t('scan.readyHint')}</p>
-              <button className="btn btn-primary">
-                {t('scan.activateCamera')}
-              </button>
+              <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1.5rem' }}>
+                {uploadDragging ? 'Drop card image(s) to scan' : `${t('scan.readyHint')} Or drop/upload card images.`}
+              </p>
+              <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                <button className="btn btn-primary">
+                  {t('scan.activateCamera')}
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={(e) => { e.stopPropagation(); uploadInputRef.current?.click(); }}>
+                  <Upload size={14} /> Upload Image(s)
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={(e) => { e.stopPropagation(); setRemoteMode(true); }}>
+                  <Wifi size={14} /> Remote Control
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${showScanSettings ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={(e) => { e.stopPropagation(); settings.setShowScanSettings(s => !s); }}
+                  title={t('scan.settingsHint')}
+                  aria-label={t('scan.settings')}
+                >
+                  <Settings size={15} />
+                </button>
+              </div>
             </div>
           )}
+        </div>
+        {showScanSettings && (
+          <ScanSettingsPanel
+            settings={settings}
+            camera={camera}
+            autoScan={autoScan}
+            detectStatsStore={detectStatsStore}
+            onScanLanguage={(code) => {
+              settings.setScanLang(code);
+              flow.setLanguage(langName(code));
+            }}
+          />
+        )}
         </div>
       ) : (
         <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
@@ -735,11 +1544,39 @@ function CameraScanner({ onAddSuccess, showToast }) {
                 with nothing left to wait for is a card swapped so fast that no
                 detection saw the mat empty and the new one landed where the old one
                 was. A tap re-arms on whatever is in frame now. */}
-            {autoScan && <AutoStatePill store={autoStateStore} onRearm={rearmFromPill} />}
+            {autoScan && !standMode && <AutoStatePill store={autoStateStore} onRearm={rearmFromPill} />}
+            {autoScan && standMode && standPill && (
+              <button
+                type="button"
+                onClick={() => { standCapturedSigRef.current = null; resolvedDupIdRef.current = null; }}
+                title={t('sports.standModeHint')}
+                style={{
+                  position: 'absolute', top: '0.75rem', left: '0.75rem', zIndex: 12,
+                  display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                  padding: '0.28rem 0.65rem', borderRadius: '999px',
+                  background: 'rgba(15, 23, 42, 0.82)', border: '1px solid rgba(255,255,255,0.14)',
+                  color: '#fff', fontSize: '0.76rem', fontWeight: 600, cursor: 'pointer',
+                }}
+              >
+                <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: standPill.color }} />
+                <span>{standPill.label}</span>
+              </button>
+            )}
 
             {/* Shutter flash. Mounted only for the length of the cue, so each
                 capture restarts the animation instead of a repeat firing into an
                 element that has already finished animating. */}
+            {remoteCount > 0 && (
+              <div style={{
+                position: 'absolute', bottom: '0.75rem', left: '0.75rem', zIndex: 12,
+                display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+                padding: '0.22rem 0.55rem', borderRadius: '999px',
+                background: 'rgba(15, 23, 42, 0.82)', border: '1px solid rgba(34,197,94,0.45)',
+                color: 'var(--type-grass)', fontSize: '0.7rem', fontWeight: 700,
+              }}>
+                <Wifi size={12} /> Remote linked
+              </div>
+            )}
             {scanFlash === 'capture' && <div className="scan-flash" />}
 
             {/* Outline Box Guides */}
@@ -777,7 +1614,7 @@ function CameraScanner({ onAddSuccess, showToast }) {
                     Green = the detector has a card-like quad and the scan will
                     work from it. No outline = it has nothing, which is the state
                     worth seeing before pressing the shutter rather than after. */}
-                {settings.showDetectOutline && <DetectOutline store={detectQuadStore} />}
+                {settings.showDetectOutline && !standMode && <DetectOutline store={detectQuadStore} />}
               </div>
               {guide.guideMoved && (
                 <button
@@ -827,6 +1664,19 @@ function CameraScanner({ onAddSuccess, showToast }) {
                     {debugScoped !== null && (
                       <span style={{ fontSize: '0.65rem', fontWeight: 700, color: debugScoped ? 'var(--type-grass)' : 'var(--accent-red)' }}>
                         {debugScoped ? t('scan.debugScoped', { sets: debugScoped }) : t('scan.debugGlobal')}
+                      </span>
+                    )}
+                    {debugDecision && (
+                      <span style={{
+                        fontSize: '0.68rem',
+                        fontWeight: 700,
+                        color: debugDecision.outcome === 'auto'
+                          ? 'var(--type-grass)'
+                          : debugDecision.outcome === 'confirm'
+                            ? 'var(--accent-yellow)'
+                            : 'var(--accent-red)',
+                      }}>
+                        {debugDecision.reason}
                       </span>
                     )}
                     <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>{t(debugCandidates[0]?.verified ? 'scan.debugTopMatchesInliers' : 'scan.debugTopMatchesSimilarity')}</span>
@@ -881,22 +1731,49 @@ function CameraScanner({ onAddSuccess, showToast }) {
                 <span style={{ position: 'absolute', top: 2, left: autoScan ? 15 : 2, width: 11, height: 11, borderRadius: '50%', background: autoScan ? 'var(--accent-red)' : '#fff', transition: 'left 0.2s' }} />
               </span>
             </button>
-            {/* The last fallback: no live detector could load at all, so auto-scan
-                can never fire. A plain shutter still works — the whole frame goes
-                up and the server finds the card itself. */}
-            {detectorDown && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => handleCapture()}
-                disabled={loading}
-                title={t('scan.manualCaptureHint')}
-                style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0 0.8rem' }}
-              >
-                <Camera size={15} />
-                <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>{t('scan.manualCapture')}</span>
-              </button>
-            )}
+            {/* Stand / Slide mode: waits for a card to slide in and settle,
+                then fires a full guide-box capture without client corner-cropping. */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={standMode}
+              className={`btn ${standMode ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => {
+                const next = !standMode;
+                setStandMode(next);
+                standCapturedSigRef.current = null;
+                if (next && !autoScan) setAutoScan(true);
+              }}
+              title={t('sports.standModeHint')}
+              style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0 0.7rem' }}
+            >
+              <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>{t('sports.standMode')}</span>
+            </button>
+            {/* Manual shutter: always available so the user can pause auto-scan
+                for handheld scanning without a stand, or force a capture on a
+                low-contrast card that the live detector is struggling to lock. */}
+            <button
+              type="button"
+              className={`btn ${!autoScan || detectorDown ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => handleCapture()}
+              disabled={loading}
+              title={t('scan.manualCaptureHint')}
+              style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0 0.85rem' }}
+            >
+              <Camera size={15} />
+              <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>{t('scan.manualCapture')}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => uploadInputRef.current?.click()}
+              disabled={loading}
+              title="Upload card image(s)"
+              aria-label="Upload card image(s)"
+              style={{ flexShrink: 0, padding: '0 0.7rem' }}
+            >
+              <Upload size={16} />
+            </button>
             <button
               type="button"
               className={`btn ${showScanSettings ? 'btn-primary' : 'btn-secondary'}`}
@@ -977,6 +1854,122 @@ function CameraScanner({ onAddSuccess, showToast }) {
         </div>
       )}
 
+      {/* Batch Upload Progress Bar */}
+      {uploadProgress && (
+        <div className="glass-panel" style={{ width: '100%', padding: '0.75rem 1rem', borderLeft: '3px solid var(--accent-yellow)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+            <Upload size={15} style={{ color: 'var(--accent-yellow)', flexShrink: 0 }} />
+            <span style={{ fontSize: '0.82rem', color: 'var(--text-strong)', fontWeight: 600 }}>
+              Uploaded scans: {uploadProgress.done} / {uploadProgress.total}
+            </span>
+            {uploadProgress.currentName && (
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '220px' }}>
+                ({uploadProgress.currentName})
+              </span>
+            )}
+          </div>
+          <button type="button" className="btn btn-secondary" onClick={stopUploadBatch} style={{ fontSize: '0.74rem', padding: '0.25rem 0.6rem', minHeight: 'unset' }}>
+            <X size={13} /> Stop
+          </button>
+        </div>
+      )}
+
+      {/* Batch Upload Needs Review Queue (batch approve after scanning finishes) */}
+      {uploadReviewQueue.length > 0 && (
+        <div className="glass-panel" style={{ width: '100%', padding: '0.85rem 1rem', borderLeft: '3px solid #fbbf24', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-strong)' }}>
+              Needs Review ({uploadReviewQueue.length})
+            </span>
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+              {uploadReviewQueue.some(r => r.candidates?.length > 0) && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={approveAllReview}
+                  disabled={approvingAllReview}
+                  style={{ fontSize: '0.74rem', padding: '0.28rem 0.65rem', minHeight: 'unset' }}
+                >
+                  {approvingAllReview ? 'Approving…' : `Approve All Top (${uploadReviewQueue.filter(r => r.candidates?.length > 0).length})`}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setUploadReviewQueue([])}
+                style={{ fontSize: '0.74rem', padding: '0.28rem 0.65rem', minHeight: 'unset' }}
+              >
+                Clear All
+              </button>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '360px', overflowY: 'auto' }}>
+            {uploadReviewQueue.map(item => {
+              const top = item.candidates?.[0] || null;
+              return (
+                <div
+                  key={item.id}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.5rem 0.6rem',
+                    borderRadius: 'var(--radius-sm)', background: 'rgba(0,0,0,0.22)', border: '1px solid var(--border-glass)',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  {item.preview && (
+                    <img
+                      src={item.preview}
+                      alt={item.fileName}
+                      style={{ width: '42px', height: '58px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0 }}
+                    />
+                  )}
+                  <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+                    <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-strong)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {top ? `${getCardDisplayName(top.name, addLanguage(top), top.printed_name)}` : item.fileName}
+                    </div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {top ? `${top.set_name || top.set_id} • #${top.number}${top.price_trend > 0 ? ` • $${Number(top.price_trend).toFixed(2)}` : ''}` : 'No automatic match'}
+                    </div>
+                    <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.fileName} — {item.reason}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
+                    {top && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => approveReviewItem(item, top)}
+                        style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem', minHeight: 'unset' }}
+                      >
+                        Approve
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => openReviewInPicker(item)}
+                      style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem', minHeight: 'unset' }}
+                    >
+                      {item.candidates?.length > 1 ? `Pick (${item.candidates.length})` : 'Search'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => dismissReviewItem(item.id)}
+                      title="Dismiss"
+                      aria-label="Dismiss"
+                      style={{ fontSize: '0.72rem', padding: '0.25rem 0.45rem', minHeight: 'unset' }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Scan Status Log */}
       {scanStatus && (
         <div className="glass-panel" style={{ width: '100%', padding: '1rem', borderLeft: '3px solid var(--accent-red)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -1039,6 +2032,8 @@ function CameraScanner({ onAddSuccess, showToast }) {
         flow={flow}
         onBackToMatches={() => { closeDrawer(); setScanMatches(flow.lastMatches); setShowAllMatches(true); }}
       />
+      </>
+      )}
     </div>
   );
 }

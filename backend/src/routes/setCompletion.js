@@ -22,7 +22,7 @@ const SET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CARD_COLUMNS = `id, name, printed_name, number, rarity, supertype, subtypes, parallels_json, image_url, image_url_back, language, set_id, set_name,
   orientation, type_line,
   price_trend, price_normal, price_holofoil, price_reverse_holofoil, price_1st_edition, price_currency,
-  price_source, tcgplayer_product_id`;
+  price_source, price_suspect, price_suspect_reason, tcgplayer_product_id`;
 
 async function cardRows(ids) {
   const rows = [];

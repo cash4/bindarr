@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import Modal from '../Modal';
 import { getCardDisplayName } from '../../utils/langHelper';
 import LangFallbackNote from './LangFallbackNote';
@@ -34,6 +34,36 @@ function AutoAddModal({
     }
   };
   useConfirmKey(true, confirmAutoAdd);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = typeof document !== 'undefined' ? document.activeElement : null;
+      if (el && typeof el.closest === 'function' && el.closest('input, select, textarea, [contenteditable="true"]')) return;
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        cancelAutoAdd();
+      } else if ((e.key === 'e' || e.key === 'E') && !autoAddEditing) {
+        e.preventDefault();
+        setAutoAddCond('Near Mint');
+        setAutoAddPrint(resolveScanPrinting(autoAddTargetCard, scanPrinting));
+        setAutoAddEditing(true);
+      } else if (e.key === '1' && !autoAddEditing) {
+        e.preventDefault();
+        confirmAutoAdd();
+      } else if (!autoAddEditing && e.key >= '2' && e.key <= '8') {
+        const alt = autoAddAlternatives[Number(e.key) - 2];
+        if (alt) {
+          e.preventDefault();
+          setAutoAddTargetCard(null);
+          setAutoAddCountdown(null);
+          setAutoAddAlternatives([]);
+          openQuickAdd(alt);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
   return (
     <Modal
       onClose={cancelAutoAdd}

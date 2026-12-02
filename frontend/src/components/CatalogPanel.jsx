@@ -372,6 +372,7 @@ function BuildPicker({ game, lang, disabled, onBuild, showToast, label }) {
   const [open, setOpen] = useState(false);
   const [sets, setSets] = useState([]);
   const [counts, setCounts] = useState(null);
+  const [hasPublished, setHasPublished] = useState(false);
   const [picked, setPicked] = useState([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -393,6 +394,7 @@ function BuildPicker({ game, lang, disabled, onBuild, showToast, label }) {
     ]).then(([tree, sc]) => {
       setSets(tree);
       setCounts(sc?.sets || null);
+      setHasPublished(!!sc?.hasPublished);
     }).catch(() => showToast?.(t('catalog.errListSets')))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -463,6 +465,7 @@ function BuildPicker({ game, lang, disabled, onBuild, showToast, label }) {
             onToggleFamily={toggleFamily}
             counts={counts}
             showCounts={!!counts}
+            hasPublished={hasPublished}
             query={query}
             maxHeight={220}
             emptyLabel={t('scan.noSetMatches')}

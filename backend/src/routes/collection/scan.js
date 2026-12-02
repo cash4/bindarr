@@ -1,5 +1,6 @@
 // The camera scanner's two routes. Matching is cvScan's; naming the matches is
 // scanCandidates'. This is the HTTP in between.
+const crypto = require('crypto');
 const cvScan = require('../../cvScan');
 const tcgplayerCatalog = require('../../tcgplayerCatalog');
 const languages = require('../../utils/languages');
@@ -7,6 +8,8 @@ const games = require('../../utils/games');
 const { searchLimiter } = require('../../middleware/auth');
 const { parseSetList } = require('../../utils/setQuery');
 const { toEmbedding, resolveCandidates, isUnresolvedPublished, breakPrintingTies } = require('../../scanCandidates');
+const scanRemote = require('../../utils/scanRemote');
+const tcgVisionFallback = require('../../utils/tcgVisionFallback');
 
 // 1b. Identify a scanned card image by visual-feature match.
 // Which sets the scanner can actually answer for, and how completely.
@@ -32,8 +35,9 @@ async function scanSets(req, res) {
 }
 
 async function scanMatch(req, res) {
+  const startedAt = Date.now();
   try {
-    const { game = 'pokemon', image, set = '', lang, cropped = false, embedding, thumb, detected } = req.body || {};
+    const { game = 'pokemon', image, set = '', lang, cropped = false, embedding, thumb, detected, aiFallback = false, preferMainSet = true } = req.body || {};
     if (!games.hasFeature(game, 'scan')) return res.status(400).json({ error: 'Invalid game' });
     // A photo, or the embedding of one. The phone app in device mode has no server
     // to send pixels to, so it runs milo on its own crop and sends the 128 numbers;
@@ -70,14 +74,25 @@ async function scanMatch(req, res) {
       });
     }
 
-    const result = await cvScan.match(buf, game, 8, {
-      sets: parseSetList(set), lang: langName, cropped: !!cropped,
+    const requestedSets = parseSetList(set);
+    const matchOpts = {
+      sets: requestedSets, lang: langName, cropped: !!cropped,
       ...(scanEmbedding ? {
         embedding: scanEmbedding,
         thumb: typeof thumb === 'string' && thumb.startsWith('data:image/') ? thumb : null,
         detected: detected !== false,
       } : {}),
-    });
+    };
+    let result = await cvScan.match(buf, game, 8, matchOpts);
+
+    // If a set filter missed (notInCatalog), retry the full local catalog first
+    // (~50ms, free) before falling back to any external vision API.
+    if (result.notInCatalog && requestedSets && requestedSets.length > 0) {
+      const globalResult = await cvScan.match(buf, game, 8, { ...matchOpts, sets: null });
+      if (!globalResult.notInCatalog) {
+        result = { ...globalResult, fallbackFromSetFilter: true };
+      }
+    }
 
     result.candidates = await resolveCandidates(result.candidates, {
       game, langName, tcgApiKey: req.user.tcg_api_key,
@@ -90,9 +105,74 @@ async function scanMatch(req, res) {
     const ties = result.notInCatalog ? { candidates: result.candidates, ambiguousPrinting: false }
       : await breakPrintingTies(result.candidates, {
         game, langName, userId: req.user.id, strongSim: cvScan.STRONG_SIM, strongMargin: cvScan.STRONG_MARGIN,
+        preferMainSet: preferMainSet !== false,
       });
     result.candidates = ties.candidates;
     result.ambiguousPrinting = ties.ambiguousPrinting;
+    if (ties.resolvedPromoTie && result.candidates.length > 1) {
+      // Drop the stamped promo twin(s) from the top-2 margin check so the
+      // regular printing can auto-add cleanly instead of tripping lowMargin.
+      const winnerSet = String((result.candidates[0].card && result.candidates[0].card.set_id) || result.candidates[0].set || '').toLowerCase().replace(/^mtg-/, '');
+      const promoCode = `p${winnerSet}`;
+      result.candidates = result.candidates.filter((c, idx) => {
+        if (idx === 0) return true;
+        const sid = String((c.card && c.card.set_id) || c.set || '').toLowerCase().replace(/^mtg-/, '');
+        return sid !== promoCode;
+      });
+      result.margin = result.candidates.length > 1
+        ? result.candidates[0].score - result.candidates[1].score
+        : result.candidates[0].score;
+    }
+
+    // Blank-frame guard before AI fallback: avoid spending Gemini calls on empty
+    // white/dark scanning box frames or MTG "Blank Card" filler hits.
+    let isBlankFrame = false;
+    if (result.notInCatalog && aiFallback && buf) {
+      const topName = String((result.candidates?.[0]?.card?.name) || result.candidates?.[0]?.name || '').trim();
+      if (/^blank card$/i.test(topName)) {
+        isBlankFrame = true;
+      } else {
+        try {
+          const sharp = require('sharp');
+          const stats = await sharp(buf).stats();
+          const maxStd = Math.max(...(stats.channels || []).slice(0, 3).map(ch => ch.stdev || 0));
+          if (maxStd < 14) isBlankFrame = true;
+        } catch {
+          // sharp unavailable in device mode or decode error; continue normally
+        }
+      }
+      if (isBlankFrame) {
+        result.blankFrame = true;
+        console.log(`scan-match: skipped AI fallback for ${game} (blank frame)`);
+      }
+    }
+
+    // Optional AI fallback when still notInCatalog: uses Gemini Vision and
+    // resolves the identified card through Bindarr's native TCG provider so
+    // pricing and metadata stay TCG-native.
+    if (result.notInCatalog && aiFallback && !isBlankFrame && buf) {
+      const fb = await tcgVisionFallback.identifyTcgCard({
+        imageBuf: buf,
+        game,
+        lang: languages.toCode(langName),
+        tcgApiKey: req.user.tcg_api_key,
+      });
+      if (fb?.ok && fb.candidates.length > 0) {
+        result.candidates = fb.candidates;
+        result.notInCatalog = false;
+        result.aiFallback = true;
+        result.aiProvider = fb.provider;
+        result.aiIdentified = fb.identified;
+        result.gap = null;
+        result.margin = fb.candidates.length > 1
+          ? fb.candidates[0].score - fb.candidates[1].score
+          : fb.candidates[0].score;
+        console.log(`scan-match: AI fallback (${fb.provider}) identified ${game} -> "${fb.identified.name}" #${fb.identified.number || '?'} (${fb.candidates.length} native match(es))`);
+      } else if (fb?.errors?.length) {
+        result.aiFallbackErrors = fb.errors;
+        console.warn(`scan-match: AI fallback failed for ${game}: ${fb.errors.join(' | ')}`);
+      }
+    }
 
     // See isUnresolvedPublished: a ready-made Pokémon catalog hit that this
     // install has no way to name. An install-state problem, and it says so.
@@ -119,9 +199,102 @@ async function scanMatch(req, res) {
   }
 }
 
+function scanRemoteEvents(req, res) {
+  const role = req.query.role === 'camera' ? 'camera' : 'remote';
+  scanRemote.subscribe(req.user.id, role, res);
+}
+
+function scanRemoteCommand(req, res) {
+  const { type, payload } = req.body || {};
+  if (!type || typeof type !== 'string') return res.status(400).json({ error: 'Missing command type' });
+  const delivered = scanRemote.sendCommand(req.user.id, {
+    type: type.slice(0, 40),
+    payload: payload && typeof payload === 'object' ? payload : undefined,
+    ts: Date.now(),
+  });
+  return res.json({ ok: true, delivered });
+}
+
+function scanRemoteState(req, res) {
+  const state = req.body && typeof req.body === 'object' ? req.body : null;
+  const remotes = scanRemote.publishState(req.user.id, state);
+  return res.json({ ok: true, remotes });
+}
+
+function scanRemotePreview(req, res) {
+  const image = req.body?.image;
+  if (typeof image !== 'string' || !image.startsWith('data:image/jpeg;base64,') || image.length > 220000) {
+    return res.status(400).json({ error: 'Invalid preview frame' });
+  }
+  const remotes = scanRemote.publishPreview(req.user.id, image);
+  return res.json({ ok: true, remotes });
+}
+
+// Kick off an incremental background catalog build for a single unindexed set
+// after the user confirms an AI-fallback card from that set. Non-blocking and
+// admin-only; skips quietly if the set is already embedded or a build is busy.
+async function scanIndexSet(req, res) {
+  if (req.user?.role !== 'admin') return res.json({ status: 'not_admin' });
+  const { game = 'pokemon', setId = '', setName = '', lang } = req.body || {};
+  const rawSet = String(setId || '').trim();
+  if (!games.hasFeature(game, 'scan') || !rawSet) {
+    return res.status(400).json({ error: 'Invalid game or setId' });
+  }
+  try {
+    const catalog = require('../../catalog');
+    const langName = languages.toName(lang);
+    const key = rawSet.toLowerCase();
+    const bare = games.bareSetId(key);
+    const counts = await catalog.setCounts(game, langName);
+    const embedded = Math.max(
+      counts?.sets?.[key]?.embedded || 0,
+      counts?.sets?.[bare]?.embedded || 0,
+    );
+    if (embedded > 0) {
+      return res.json({ status: 'already_indexed', embedded });
+    }
+    const st = catalog.state();
+    if (st && st.running) {
+      return res.json({ status: 'busy', current: { game: st.game, sets: st.sets } });
+    }
+    const targetSet = bare || key;
+    catalog.start(game, langName, { sets: [targetSet] });
+    console.log(`scan-index-set: started background indexing for ${game}/${langName} set "${targetSet}" (${setName || targetSet})`);
+    return res.json({ status: 'started', game, setId: targetSet, setName: setName || targetSet, lang: langName });
+  } catch (err) {
+    console.warn('scan-index-set failed:', err.message);
+    return res.json({ status: 'error', error: err.message });
+  }
+}
+
+function scanIndexStatus(req, res) {
+  try {
+    const catalog = require('../../catalog');
+    const st = catalog.state();
+    if (!st || !st.running) return res.json({ running: false });
+    return res.json({
+      running: true,
+      game: st.game,
+      lang: st.lang,
+      sets: st.sets || [],
+      phase: st.phase,
+      done: st.done || 0,
+      total: st.total || 0,
+    });
+  } catch {
+    return res.json({ running: false });
+  }
+}
+
 function register(router) {
   router.get('/scan-sets', scanSets);
   router.post('/scan-match', searchLimiter, scanMatch);
+  router.post('/scan-index-set', scanIndexSet);
+  router.get('/scan-index-status', scanIndexStatus);
+  router.get('/scan-remote/events', scanRemoteEvents);
+  router.post('/scan-remote/command', scanRemoteCommand);
+  router.post('/scan-remote/state', scanRemoteState);
+  router.post('/scan-remote/preview', scanRemotePreview);
 }
 
 module.exports = { register };

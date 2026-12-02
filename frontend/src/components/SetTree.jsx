@@ -24,6 +24,7 @@ export default function SetTree({
   onToggleFamily,       // (set) => void — parent + its subsets together
   counts = null,        // { <setId>: { cached, embedded } } for the coverage badge
   showCounts = false,   // counts only mean something for a locally built catalog
+  hasPublished = false, // true when a pre-built downloaded catalog also covers this game/lang
   query = '',           // filter text
   onlyWithCounts = false, // hide families the catalog holds nothing for
   maxHeight = 260,
@@ -100,10 +101,10 @@ export default function SetTree({
               {/* What the scanner actually holds for this family. A set with nothing
                   embedded cannot be scanned no matter how confidently it is listed. */}
               {showCounts && (
-                <span style={{ fontSize: '0.62rem', flexShrink: 0, color: familyEmbedded(s) ? 'var(--type-grass)' : 'var(--accent-yellow)' }}>
+                <span style={{ fontSize: '0.62rem', flexShrink: 0, color: familyEmbedded(s) ? 'var(--type-grass)' : (hasPublished ? '#60a5fa' : 'var(--accent-yellow)') }}>
                   {familyEmbedded(s)
                     ? t('scan.setIndexedCount', { count: familyEmbedded(s) })
-                    : t('scan.setNotBuilt')}
+                    : (hasPublished ? 'downloaded' : t('scan.setNotBuilt'))}
                 </span>
               )}
             </div>

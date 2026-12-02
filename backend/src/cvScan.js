@@ -299,7 +299,16 @@ async function useClientCrop(imageBuffer) {
   return { rgb: data, detected: true, sharpness: 1, clientCrop: true };
 }
 
-async function detectAndDewarp(session, imageBuffer) {
+function quadAreaPx(q) {
+  let a = 0;
+  for (let i = 0; i < 4; i++) {
+    const p = q[i], n = q[(i + 1) % 4];
+    a += p.x * n.y - n.x * p.y;
+  }
+  return Math.abs(a) / 2;
+}
+
+async function detectAndDewarp(session, imageBuffer, { minFill = 0 } = {}) {
   // One decode, downscaled once (DEWARP_SOURCE_WIDTH, 1200px).
   const { data: rgb, info } = await sharp(imageBuffer)
     .resize({ width: DEWARP_SOURCE_WIDTH, withoutEnlargement: true })
@@ -329,6 +338,23 @@ async function detectAndDewarp(session, imageBuffer) {
     const { data } = await sharp(imageBuffer).resize(EMBED_SIZE, EMBED_SIZE, { fit: 'fill' })
       .removeAlpha().raw().toBuffer({ resolveWithObject: true });
     return { rgb: data, detected: false, sharpness };
+  }
+  // On pale/colorless cards, cornelius can lock onto the higher-contrast inner
+  // art box (small area, landscape aspect) instead of the outer card border.
+  // Reject partial/landscape quads on a portrait guide-box frame and fall back
+  // to matching the full framed card directly.
+  if (minFill > 0) {
+    const fill = quadAreaPx(src) / (info.width * info.height);
+    const quadW = (Math.hypot(src[1].x - src[0].x, src[1].y - src[0].y) + Math.hypot(src[2].x - src[3].x, src[2].y - src[3].y)) / 2;
+    const quadH = (Math.hypot(src[3].x - src[0].x, src[3].y - src[0].y) + Math.hypot(src[2].x - src[1].x, src[2].y - src[1].y)) / 2;
+    const portraitFrame = info.height > info.width * 1.15;
+    const landscapeQuad = quadH > 0 && (quadW / quadH) > 1.05;
+    if (fill < minFill || (portraitFrame && landscapeQuad)) {
+      console.log(`cvScan: rejected partial/art-box quad (fill=${fill.toFixed(2)}, aspect=${quadH > 0 ? (quadW / quadH).toFixed(2) : 'n/a'}) — matching full frame`);
+      const { data } = await sharp(imageBuffer).resize(EMBED_SIZE, EMBED_SIZE, { fit: 'fill' })
+        .removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      return { rgb: data, detected: false, sharpness };
+    }
   }
   return {
     rgb: warpPerspectiveRgb(rgb, info.width, info.height, M, EMBED_SIZE, EMBED_SIZE),
@@ -389,6 +415,23 @@ function searchTopK(emb, cat, n, dim, k, allow) {
   return top.map(i => ({ i, sim: sims[i] }));
 }
 
+// Rotate a square RGB buffer by 90° clockwise (dir = 1) or counter-clockwise (dir = -1).
+function rotateSquareRgb90(rgb, size, dir) {
+  const out = new Uint8Array(size * size * 3);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const sx = dir === 1 ? y : (size - 1 - y);
+      const sy = dir === 1 ? (size - 1 - x) : x;
+      const so = (sy * size + sx) * 3;
+      const doff = (y * size + x) * 3;
+      out[doff] = rgb[so];
+      out[doff + 1] = rgb[so + 1];
+      out[doff + 2] = rgb[so + 2];
+    }
+  }
+  return out;
+}
+
 // Identify a card. Same return shape as scanMatch.match so the route and the
 // client are unchanged: { game, verified, candidates, crop, lang }.
 // `inliers` carries a 0-100 confidence derived from cosine, because the client
@@ -434,37 +477,49 @@ async function match(imageBuffer, game = 'mtg', topK = 8, opts = {}) {
     ? { detected: opts.detected !== false, sharpness: 1 }
     : opts.cropped
       ? await useClientCrop(imageBuffer)
-      : await detectAndDewarp(cats[0].corn, imageBuffer);
+      : await detectAndDewarp(cats[0].corn, imageBuffer, { minFill: 0.38 });
 
   // One crop, one forward pass, reused by every catalog. milo's output is already
   // L2-normalised, so this vector goes straight into the cosine sweep.
+  const sweepEmbedding = (vec) => {
+    const hlist = [];
+    let win = null;
+    for (const { c, allow } of search) {
+      const own = searchTopK(vec, c.cat, c.n, c.dim, Math.max(topK, GAP_K), allow)
+        .filter(h => Number.isFinite(h.sim));
+      if (!own.length) continue;
+      const tail = own.slice(1, GAP_K);
+      const g = tail.length >= 2 ? own[0].sim - tail.reduce((a, h) => a + h.sim, 0) / tail.length : null;
+      if (!win || own[0].sim > win.sim) win = { sim: own[0].sim, gap: g };
+      for (const h of own) hlist.push({ ...h, c });
+    }
+    hlist.sort((a, b) => b.sim - a.sim);
+    return { hits: hlist, winner: win };
+  };
+
+  let bestRgb = det.rgb;
   const emb = opts.embedding || (await cats[0].milo.run({ image: toTensor(det.rgb, EMBED_SIZE) })).embedding.data;
   if (emb.length !== cats[0].dim) throw new Error(`embedding has ${emb.length} dimensions, the catalog ${cats[0].dim}`);
 
-  // Cosines from different catalogs are directly comparable — same model, same
-  // normalisation — so the merged list is just every sweep's hits sorted by score.
-  // Measured: 60 ms for one catalog, 66 ms for two, so the second sweep of 21,775
-  // rows costs ~6 ms. It is the catalog LOAD that is expensive, and that happens
-  // once per process.
-  const hits = [];
-  // Per catalog, because the gap is measured inside the catalog that produced the
-  // hit: the same card sits in both the Japanese and the English catalog, and its
-  // own twin one rank down would flatten a merged neighbourhood and make every
-  // correct answer look like a stranger.
-  let winner = null;
-  for (const { c, allow } of search) {
-    const own = searchTopK(emb, c.cat, c.n, c.dim, Math.max(topK, GAP_K), allow)
-      .filter(h => Number.isFinite(h.sim));
-    if (!own.length) continue;
-    const tail = own.slice(1, GAP_K);
-    // Under three rows in scope there is no neighbourhood to speak of, so no gap
-    // either: the user narrowed the scan to almost nothing and does not need to be
-    // told their card might be missing from it.
-    const gap = tail.length >= 2 ? own[0].sim - tail.reduce((a, h) => a + h.sim, 0) / tail.length : null;
-    if (!winner || own[0].sim > winner.sim) winner = { sim: own[0].sim, gap };
-    for (const h of own) hits.push({ ...h, c });
+  let { hits, winner } = sweepEmbedding(emb);
+
+  // Horizontal cards (e.g. SWU Leaders/Bases, MTG Battles) sitting vertically
+  // inside a fixed portrait scanning box score poorly upright. When the upright
+  // pass is weak (< 0.62 or below GAP_FLOOR) and we have the RGB crop, also try
+  // 90° CW and 90° CCW and keep whichever orientation scores highest.
+  const uprightWeak = !winner || winner.sim < 0.62 || (winner.gap !== null && winner.gap < GAP_FLOOR);
+  if (!opts.embedding && det.rgb && uprightWeak) {
+    for (const dir of [1, -1]) {
+      const rotRgb = rotateSquareRgb90(det.rgb, EMBED_SIZE, dir);
+      const rotEmb = (await cats[0].milo.run({ image: toTensor(rotRgb, EMBED_SIZE) })).embedding.data;
+      const res = sweepEmbedding(rotEmb);
+      if (res.winner && (!winner || res.winner.sim > winner.sim)) {
+        hits = res.hits;
+        winner = res.winner;
+        bestRgb = rotRgb;
+      }
+    }
   }
-  hits.sort((a, b) => b.sim - a.sim);
 
   // What the catalog is keyed by differs per game, and the caller has to know
   // which so it can hydrate: MTG's ids ARE card_cache's primary key (`mtg-<uuid>`),
@@ -493,7 +548,7 @@ async function match(imageBuffer, game = 'mtg', topK = 8, opts = {}) {
   const top = candidates[0];
   const margin = candidates.length > 1 ? top.score - candidates[1].score : (top ? top.score : 0);
 
-  const crop = opts.embedding ? (opts.thumb || null) : 'data:image/jpeg;base64,' + (await sharp(Buffer.from(det.rgb), {
+  const crop = opts.embedding ? (opts.thumb || null) : 'data:image/jpeg;base64,' + (await sharp(Buffer.from(bestRgb), {
     raw: { width: EMBED_SIZE, height: EMBED_SIZE, channels: 3 },
   }).resize({ width: 220 }).jpeg({ quality: 70 }).toBuffer()).toString('base64');
 
@@ -636,5 +691,5 @@ function reloadModels() {
 
 // toTensor for catalog.js, which embeds with it; detectAndDewarp for
 // test/scanshared.test.js, which holds it to the code it replaced.
-module.exports = { match, load, loadAll, isBuilt, builtLangs, reload, reloadModels, scoreCards, setSource, toTensor, detectAndDewarp, STRONG_SIM, STRONG_MARGIN, GAP_FLOOR };
+module.exports = { match, load, loadAll, isBuilt, hasPublished: publishedPresent, builtLangs, reload, reloadModels, scoreCards, setSource, toTensor, detectAndDewarp, STRONG_SIM, STRONG_MARGIN, GAP_FLOOR };
 

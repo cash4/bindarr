@@ -325,7 +325,7 @@ function artworkKey(cand, game) {
 // places after the group. `ambiguousPrinting` says the printing, not the card, is
 // what is uncertain, so the client can offer the alternatives instead of filing
 // the first. Scores are left as they were.
-async function breakPrintingTies(candidates, { game, langName, userId, strongSim = 0.55, strongMargin = 0.04 } = {}) {
+async function breakPrintingTies(candidates, { game, langName, userId, strongSim = 0.55, strongMargin = 0.04, preferMainSet = false } = {}) {
   const list = candidates || [];
   const top = list[0];
   if (!top || !(top.score >= strongSim)) return { candidates: list, ambiguousPrinting: false };
@@ -333,6 +333,34 @@ async function breakPrintingTies(candidates, { game, langName, userId, strongSim
   if (!key) return { candidates: list, ambiguousPrinting: false };
   const group = list.filter(c => c.score >= top.score - strongMargin && artworkKey(c, game) === key);
   if (group.length < 2) return { candidates: list, ambiguousPrinting: false };
+
+  // When scanning regular pack-pulled MTG cards with no Set Filter, stamped
+  // prerelease / promo-pack twins (`pwar #160p`, `pwar #160s`, `pfin #...`)
+  // share identical art and tie the main set (`war #160`). With `preferMainSet`
+  // enabled, prefer the regular printing over its promo twin and resolve the tie
+  // cleanly if only one non-promo printing remains.
+  if (game === 'mtg' && preferMainSet) {
+    const bareSet = (c) => String((c.card && c.card.set_id) || c.set || '').toLowerCase().replace(/^mtg-/, '');
+    const setIdsInGroup = new Set(group.map(bareSet).filter(Boolean));
+    const isPromoTwin = (c) => {
+      const sid = bareSet(c);
+      if (sid.length >= 4 && sid.startsWith('p') && setIdsInGroup.has(sid.slice(1))) return true;
+      const num = String((c.card && c.card.number) || c.number || '');
+      if (/^\d+[ps]$/i.test(num)) return true;
+      return false;
+    };
+    const mainOnly = group.filter(c => !isPromoTwin(c));
+    if (mainOnly.length === 1) {
+      const winner = mainOnly[0];
+      const promoTwins = group.filter(c => c !== winner);
+      const rest = list.filter(c => !group.includes(c));
+      return {
+        candidates: [winner, ...promoTwins, ...rest],
+        ambiguousPrinting: false,
+        resolvedPromoTie: true,
+      };
+    }
+  }
 
   const ids = group.map(c => (c.card && c.card.id) || c.cardId).filter(Boolean);
   const owned = new Set();

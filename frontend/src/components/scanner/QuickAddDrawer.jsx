@@ -1,5 +1,6 @@
 import { X, ListFilter, RefreshCw, Layers } from 'lucide-react';
 import { useT } from '../../utils/i18n';
+import { useConfirmKey } from '../../utils/a11y';
 import { getCardDisplayName } from '../../utils/langHelper';
 import { resolveCardPrice } from '../../utils/resolveCardPrice';
 import Price from '../Price';
@@ -16,6 +17,7 @@ export default function QuickAddDrawer({ flow, onBackToMatches }) {
     purchasePrice, setQuantity, setPurchasePrice, setCondition, setPrinting, handleLanguageChange,
     lastMatches, findOtherPrintings, findingPrintings,
   } = flow;
+  useConfirmKey(!!(isDrawerOpen && selectedCard), () => handleSubmit({ preventDefault: () => {} }));
   return (
     <>
       {/* Drawer Overlay for Selected Card */}

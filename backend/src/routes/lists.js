@@ -108,6 +108,7 @@ async function evaluatedItems(userId, listIds) {
   const rows = await db.all(
     `SELECT i.*, cc.name, cc.printed_name, cc.supertype, cc.subtypes, cc.types, cc.rarity,
             cc.set_id, cc.set_name, cc.number, cc.image_url, cc.price_trend, cc.price_currency,
+            cc.price_suspect, cc.price_suspect_reason,
             cc.game AS card_game, cc.language AS card_language, cc.tcgplayer_product_id${oracle}
        FROM card_list_items i JOIN card_cache cc ON cc.id = i.card_id
       WHERE i.list_id IN (SELECT value FROM json_each(?))
@@ -122,6 +123,7 @@ async function evaluatedItems(userId, listIds) {
       id: r.card_id, name: r.name, printed_name: r.printed_name, supertype: r.supertype,
       subtypes: r.subtypes, types: r.types, rarity: r.rarity, set_id: r.set_id, set_name: r.set_name,
       number: r.number, image_url: r.image_url, price_trend: r.price_trend, price_currency: r.price_currency,
+      price_suspect: !!r.price_suspect, price_suspect_reason: r.price_suspect_reason || null,
       game: r.card_game, language: r.card_language, tcgplayer_product_id: r.tcgplayer_product_id,
       ...(oracle ? { oracle_id: r.oracle_id } : {}),
       color_identity: null,

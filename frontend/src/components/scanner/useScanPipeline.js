@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { requestDetect, stopDetect, smoothQuad, meanCornerDrift, DETECT_W } from '../../utils/cardDetector';
-import { shouldCapture, shouldRearm, nextChangedFrames, isSlideMotion, nextSlideSettled, autoStatusKey } from '../../utils/autoCapture';
+import { shouldCapture, shouldRearm, nextChangedFrames, isSlideMotion, nextSlideSettled, autoStatusKey, REARM_EMPTY_MS } from '../../utils/autoCapture';
 import { createLiveValue } from '../../utils/liveValue';
 import { DETECT_INTERVAL_MS, DETECT_IDLE_MS, STEADY_DRIFT, STEADY_FRAMES_NEEDED, MIN_FILL } from './scanConstants';
 
@@ -242,13 +242,16 @@ export function useScanPipeline({
         bestFrame.current = { at: Date.now(), sharp: 0, fill: 0, steady: 0, none: true };
         // The frame emptying is the normal way a card is "finished": the user
         // lifts it off the mat, or a new card sliding through a stand slot
-        // briefly obscures the previous card.
-        if (!autoArmed.current) {
+        // briefly obscures the previous card. Require at least two consecutive
+        // empty frames (or REARM_EMPTY_MS on a slower detector) before marking
+        // a slide, so a 1-frame detection flicker on a pale/colorless card
+        // sitting still does not falsely re-arm and bypass the duplicate guard.
+        emptyFrames.current += 1;
+        const emptyMs = Date.now() - lastSeenAt.current;
+        if (!autoArmed.current && (emptyFrames.current >= 2 || emptyMs >= REARM_EMPTY_MS)) {
           sawSlide.current = true;
           slideSettled.current = 0;
         }
-        emptyFrames.current += 1;
-        const emptyMs = Date.now() - lastSeenAt.current;
         if (!autoArmed.current && shouldRearm({ armed: false, emptyFrames: emptyFrames.current, emptyMs, quad: null, capturedQuad: capturedQuad.current })) {
           autoArmed.current = true;
           capturedQuad.current = null;

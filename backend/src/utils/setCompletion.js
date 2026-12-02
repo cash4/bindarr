@@ -225,6 +225,8 @@ function buildCompletion({ game, set, cards, owned, wanted = [] }) {
       set_name: card.set_name,
       price: known(card.price_trend),
       price_currency: card.price_currency || 'USD',
+      price_suspect: !!card.price_suspect,
+      price_suspect_reason: card.price_suspect_reason || null,
       tcgplayer_product_id: card.tcgplayer_product_id || null,
       owned: own.quantity,
       owned_printings: own.printings,

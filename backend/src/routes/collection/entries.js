@@ -137,6 +137,8 @@ const COLLECTION_FULL_COLUMNS = `
         cc.price_1st_edition,
         cc.price_currency,
         cc.price_source,
+        cc.price_suspect,
+        cc.price_suspect_reason,
         cc.game,
         cc.tcgplayer_url,
         cc.cardmarket_url,
@@ -167,6 +169,7 @@ const COLLECTION_GRID_COLUMNS = `
         c.grader,
         c.grade,
         c.market_value,
+        c.market_value_source,
         su.id AS sealed_unit_id,
         sp.product_name AS sealed_product_name,
         sp.store AS sealed_product_store,
@@ -202,6 +205,8 @@ const COLLECTION_GRID_COLUMNS = `
         cc.price_reverse_holofoil,
         cc.price_1st_edition,
         cc.price_currency,
+        cc.price_suspect,
+        cc.price_suspect_reason,
         cc.game`;
 const GRID_PRICE_INPUTS = ['market_value', 'price_normal', 'price_holofoil', 'price_reverse_holofoil', 'price_1st_edition'];
 // What Storage draws, files and sorts by: the grid's card columns less the ones
@@ -245,6 +250,8 @@ const COLLECTION_STORAGE_COLUMNS = `
         cc.price_reverse_holofoil,
         cc.price_1st_edition,
         cc.price_currency,
+        cc.price_suspect,
+        cc.price_suspect_reason,
         cc.game`;
 const COLUMN_SETS = { grid: COLLECTION_GRID_COLUMNS, storage: COLLECTION_STORAGE_COLUMNS };
 

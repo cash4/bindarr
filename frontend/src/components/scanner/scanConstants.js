@@ -11,6 +11,18 @@ export const SCAN_MATCH_MIN_INLIERS = 12;
 // Minimum cosine gap between the top two embedding matches. Below it the model
 // is saying "one of these", not "this one", and the picker is the right answer.
 export const SCAN_MATCH_MIN_MARGIN = 0.02;
+// Instant auto-add gates (skip the Confirm Match modal on non-Turbo profiles).
+// A confidentPick is filed immediately when EITHER:
+//   - absolute score is very high with a clean margin over #2 (>= 0.80 & >= 0.05), OR
+//   - score is solidly above the floor and #1 stands clearly above #2 (>= 0.62 & >= 0.08),
+//     handling glare, sleeves, and dim lighting where absolute cosine drops on an
+//     unmistakable match.
+// Without a runner-up (single candidate), require the high absolute score alone.
+export const SCAN_INSTANT_MIN_INLIERS = 24;
+export const SCAN_INSTANT_HIGH_SCORE = 0.80;
+export const SCAN_INSTANT_HIGH_MARGIN = 0.05;
+export const SCAN_INSTANT_CLEAR_SCORE = 0.62;
+export const SCAN_INSTANT_CLEAR_MARGIN = 0.08;
 // Margin around the guide box when cropping. The box is an aim hint and a card
 // can overhang it, so the crop runs slightly wider than the box itself.
 export const CROP_PAD = 0.05;

@@ -64,6 +64,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const [rarityFilter, setRarityFilter] = useState('');
   const [wishlistedOnly, setWishlistedOnly] = useState(false);
   const [rookiesOnly, setRookiesOnly] = useState(false);
+  const [suspectPriceOnly, setSuspectPriceOnly] = useState(false);
   const [sortBy, setSortBy] = useState('number');
   const [refreshingPrices, setRefreshingPrices] = useState(false);
   const [zoom, setZoom] = useState(null);
@@ -249,7 +250,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     : [];
   const hasWishlisted = !!(data && data.cards.some(c => c.wishlisted));
   const hasRookies = !!(data && data.cards.some(c => isRookieCard(c)));
-  const hasCardFilters = Boolean(cardQuery.trim() || rarityFilter || wishlistedOnly || rookiesOnly || sortBy !== 'number');
+  const hasCardFilters = Boolean(cardQuery.trim() || rarityFilter || wishlistedOnly || rookiesOnly || suspectPriceOnly || sortBy !== 'number');
   const shown = data
     ? filterCards(data.cards, {
         show,
@@ -258,6 +259,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         rarity: rarityFilter,
         wishlistedOnly,
         rookiesOnly,
+        suspectPriceOnly,
         sort: sortBy,
       })
     : [];
@@ -812,13 +814,26 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                   {t('sets.wishlistedOnly')}
                 </button>
               )}
+              <button
+                type="button"
+                className={`btn ${suspectPriceOnly ? 'btn-primary' : 'btn-secondary'}`}
+                aria-pressed={suspectPriceOnly}
+                onClick={() => setSuspectPriceOnly(v => !v)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                  fontSize: '0.76rem', height: '34px', padding: '0 0.7rem',
+                  color: suspectPriceOnly ? undefined : '#fbbf24',
+                }}
+              >
+                ⚠ {t('sets.suspectPricesOnly')}
+              </button>
               {hasCardFilters && (
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', marginLeft: 'auto', fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                   <span>{t('sets.showingCount', { shown: shown.length, total: data.cards.length })}</span>
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => { setCardQuery(''); setRarityFilter(''); setWishlistedOnly(false); setRookiesOnly(false); setSortBy('number'); }}
+                    onClick={() => { setCardQuery(''); setRarityFilter(''); setWishlistedOnly(false); setRookiesOnly(false); setSuspectPriceOnly(false); setSortBy('number'); }}
                     style={{ fontSize: '0.72rem', padding: '0.25rem 0.55rem' }}
                   >
                     {t('sets.clearFilters')}
@@ -1038,7 +1053,14 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                       </div>
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                         {card.rarity && <span>{card.rarity}</span>}
-                        {(row.price ?? card.price) != null && <span style={{ color: 'var(--accent-yellow)' }}>{showPrice(row.price ?? card.price, card.price_currency).text}</span>}
+                        {(row.price ?? card.price) != null && (
+                          <span
+                            title={card.price_suspect ? `Questionable price (${card.price_suspect_reason || 'low sample / listing-skewed'})` : undefined}
+                            style={{ color: card.price_suspect ? '#fbbf24' : 'var(--accent-yellow)' }}
+                          >
+                            {showPrice(row.price ?? card.price, card.price_currency).text}{card.price_suspect ? ' ⚠' : ''}
+                          </span>
+                        )}
                         <span style={{ color: have ? 'var(--type-grass)' : 'var(--text-muted)' }}>
                           {have ? `×${owned}` : t('sports.missingBadge')}
                         </span>
@@ -1174,7 +1196,15 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                       <div className="tcg-card-name" style={have ? undefined : { color: 'var(--text-secondary)' }}>{displayName(card)}</div>
                       <div className="tcg-card-meta">
                         <span>#{card.number}</span>
-                        {(row.price ?? card.price) != null && <span className="tcg-card-price">{showPrice(row.price ?? card.price, card.price_currency).text}</span>}
+                        {(row.price ?? card.price) != null && (
+                          <span
+                            className="tcg-card-price"
+                            title={card.price_suspect ? `Questionable price (${card.price_suspect_reason || 'low sample / listing-skewed'})` : undefined}
+                            style={card.price_suspect ? { color: '#fbbf24' } : undefined}
+                          >
+                            {showPrice(row.price ?? card.price, card.price_currency).text}{card.price_suspect ? ' ⚠' : ''}
+                          </span>
+                        )}
                       </div>
                       {data.game === 'sports' && cardAttributes(card).length > 0 && (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '0.2rem' }}>

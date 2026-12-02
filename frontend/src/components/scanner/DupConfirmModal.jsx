@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import Modal from '../Modal';
 import { getCardDisplayName } from '../../utils/langHelper';
 import { useT } from '../../utils/i18n';
@@ -20,6 +20,27 @@ function DupConfirmModal({
     autoAddCard(card, qty);
   };
   useConfirmKey(true, confirmDupAdd);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = typeof document !== 'undefined' ? document.activeElement : null;
+      if (el && typeof el.closest === 'function' && el.closest('input, select, textarea, [contenteditable="true"]')) return;
+      if (e.key === '+' || e.key === '=' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setDupQty(q => Math.min(99, q + 1));
+      } else if (e.key === '-' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setDupQty(q => Math.max(1, q - 1));
+      } else if (e.key === 'd' || e.key === 'D' || e.key === 'Backspace') {
+        e.preventDefault();
+        resolvedDupIdRef.current = dupConfirmCard.id;
+        setDupConfirmCard(null);
+        showToast(t('scan.discardedRepeat'));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
   return (
     <Modal
       onClose={dismissDupConfirm}

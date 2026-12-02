@@ -326,10 +326,10 @@ export default function ListDetail({ listId, active = true, statsTrigger, showTo
         )}
       </div>
 
-      <div className="sub-nav-tabs" style={{ margin: 0, maxWidth: '420px' }}>
-        {['all', 'missing', 'owned'].map(f => (
+      <div className="sub-nav-tabs" style={{ margin: 0, maxWidth: '540px' }}>
+        {['all', 'missing', 'owned', 'suspect'].map(f => (
           <button key={f} type="button" className={`sub-nav-tab ${filter === f ? 'active' : ''}`} onClick={() => setFilter(f)}>
-            {t(`lists.filter.${f}`)}
+            {f === 'suspect' ? `⚠ ${t('lists.filter.suspect')}` : t(`lists.filter.${f}`)}
           </button>
         ))}
       </div>
@@ -347,7 +347,14 @@ export default function ListDetail({ listId, active = true, statsTrigger, showTo
                 <div style={{ fontWeight: 700, color: 'var(--text-strong)', fontSize: '0.85rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName(item.card)}</div>
                 <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
                   {item.card.set_name}{setReference(item.card) ? ` · ${setReference(item.card)}` : ''}
-                  {item.unit_price != null ? ` · ${show(item.unit_price, item.price_currency).text}` : ` · ${t('lists.noPrice')}`}
+                  {item.unit_price != null ? (
+                    <span
+                      title={item.card?.price_suspect ? `Questionable price (${item.card.price_suspect_reason || 'low sample / listing-skewed'})` : undefined}
+                      style={item.card?.price_suspect ? { color: '#fbbf24', fontWeight: 600 } : undefined}
+                    >
+                      {` · ${show(item.unit_price, item.price_currency).text}${item.card?.price_suspect ? ' ⚠' : ''}`}
+                    </span>
+                  ) : ` · ${t('lists.noPrice')}`}
                 </div>
                 {item.notes && <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>{item.notes}</div>}
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.7rem', color: 'var(--text-secondary)', cursor: 'pointer', marginTop: '0.2rem' }} title={t('lists.anyPrintingHint')}>

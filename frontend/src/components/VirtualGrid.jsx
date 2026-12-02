@@ -60,15 +60,19 @@ const VirtualGrid = forwardRef(function VirtualGrid(
     const cs = getComputedStyle(el);
     const cols = cs.display.includes('grid') ? trackCount(cs.gridTemplateColumns) : 1;
     const kids = Array.from(el.children).filter(k => !k.hasAttribute('data-win-spacer'));
+    if (kids.length === 0) return;
     const tops = [];
     for (let i = 0; i < kids.length; i += cols) tops.push(kids[i].getBoundingClientRect().top);
     const rowGap = parseFloat(cs.rowGap) || 0;
     const stride = measureStride(tops, kids[0] ? kids[0].getBoundingClientRect().height : 0, rowGap);
-    setMetrics(prev => (prev.cols === cols && Math.abs(prev.stride - stride) < 0.5 ? prev : { cols, stride }));
+    if (!(stride > 0)) return;
+    setMetrics(prev => (prev.cols === cols && Math.abs(prev.stride - stride) < 1 ? prev : { cols, stride }));
   }, []);
 
-  // After every commit: the mounted rows may have changed size or columns.
-  useLayoutEffect(() => { measure(); });
+  // Measure when items first arrive or the grid layout mode changes (NOT on every
+  // scroll/view commit, which can ping-pong into React #185 if two slices differ
+  // slightly in row height). Resizes and card-zoom changes re-measure below.
+  useLayoutEffect(() => { measure(); }, [measure, count, spacer, className]);
   useLayoutEffect(() => { readView(); }, [readView]);
 
   useEffect(() => {

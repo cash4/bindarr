@@ -2,7 +2,11 @@
 //
 // Pure, so the rules can be tested without a camera (utils/scanDecision.test.js).
 // Moved out of CameraScanner unchanged.
-import { SCAN_MATCH_MIN_SCORE, SCAN_MATCH_MIN_INLIERS, SCAN_MATCH_MIN_MARGIN } from './scanConstants.js';
+import {
+  SCAN_MATCH_MIN_SCORE, SCAN_MATCH_MIN_INLIERS, SCAN_MATCH_MIN_MARGIN,
+  SCAN_INSTANT_MIN_INLIERS, SCAN_INSTANT_HIGH_SCORE, SCAN_INSTANT_HIGH_MARGIN,
+  SCAN_INSTANT_CLEAR_SCORE, SCAN_INSTANT_CLEAR_MARGIN,
+} from './scanConstants.js';
 
 // Is this resolved card the printing ORB reported? Set + number is the
 // identity; the name is not checked because the index and the provider can
@@ -21,11 +25,34 @@ export const sameCard = (card, cand) => !!card && !!cand
   && (String(card.set_id).toLowerCase() === String(cand.set).toLowerCase()
     || String(card.set_name || '').toLowerCase() === String(cand.set).toLowerCase());
 
-// One /api/scan-match answer: { candidates, verified, notInCatalog, ambiguousPrinting? }.
-export function scanDecision({ candidates, verified, notInCatalog, ambiguousPrinting: serverAmbiguous }) {
+const fmtScore = (v) => (Number.isFinite(v) ? v.toFixed(2) : '?');
+
+// One /api/scan-match answer: { candidates, verified, notInCatalog, ambiguousPrinting?, gap?, aiFallback?, aiProvider? }.
+export function scanDecision({ candidates, verified, notInCatalog, ambiguousPrinting: serverAmbiguous, gap, aiFallback, aiProvider }) {
   const top = (candidates && candidates[0]) || null;
   const second = (candidates && candidates[1]) || null;
-  const confident = !!top && (verified ? top.inliers >= SCAN_MATCH_MIN_INLIERS : top.score >= SCAN_MATCH_MIN_SCORE);
+  const topScore = top && top.score != null ? Number(top.score) : null;
+  const margin = !verified && topScore != null && second && second.score != null
+    ? topScore - Number(second.score)
+    : null;
+  if (aiFallback && top) {
+    const label = aiProvider === 'cardsight' ? 'CardSight' : 'Gemini';
+    const clear = candidates.length === 1 || top.exact === true || (topScore != null && topScore >= 0.80);
+    return {
+      top,
+      confident: true,
+      ambiguousPrinting: !clear,
+      lowMargin: false,
+      confidentPick: clear,
+      instantAutoAdd: false,
+      margin,
+      outcome: clear ? 'confirm' : 'picker',
+      reason: clear
+        ? `Confirm: ${label} fallback (native TCG match)`
+        : `Picker: ${label} fallback (${candidates.length} native matches)`,
+    };
+  }
+  const confident = !!top && (verified ? top.inliers >= SCAN_MATCH_MIN_INLIERS : topScore >= SCAN_MATCH_MIN_SCORE);
   // Printing ambiguity: basic lands (and other low-art cards) share one
   // big symbol + frame, so ORB scores nearly tie across every printing
   // of the same card. A near-tied same-name runner-up means the image
@@ -43,7 +70,7 @@ export function scanDecision({ candidates, verified, notInCatalog, ambiguousPrin
   // alike. Absolute similarity cannot separate those; the margin can.
   // This is deliberately name-blind — the confident wrong answers were
   // different cards, which ambiguousPrinting above never catches.
-  const lowMargin = !verified && !!top && !!second && (top.score - second.score) < SCAN_MATCH_MIN_MARGIN;
+  const lowMargin = !verified && margin !== null && margin < SCAN_MATCH_MIN_MARGIN;
   // The server says nothing in any catalog resembles this card, so the
   // candidates are the nearest strangers rather than a shortlist.
   // Auto-add is exactly wrong here — a card the catalog has never heard
@@ -51,7 +78,66 @@ export function scanDecision({ candidates, verified, notInCatalog, ambiguousPrin
   // nothing — but the list still goes on screen: it costs the user one
   // glance and beats claiming the card does not exist.
   const confidentPick = confident && !ambiguousPrinting && !lowMargin && !notInCatalog;
-  return { top, second, confident, ambiguousPrinting, lowMargin, confidentPick };
+  // Whether a confidentPick is clear enough to auto-add immediately without
+  // holding the Confirm Match modal open. Absolute cosine tracks lighting,
+  // glare, and sleeves, so a card scoring 0.62-0.79 that stands >= 0.10 above
+  // #2 is just as unmistakable as a >= 0.80 score with a clean >= 0.05 margin.
+  const instantAutoAdd = confidentPick && (verified
+    ? Number(top.inliers) >= SCAN_INSTANT_MIN_INLIERS
+    : (topScore >= SCAN_INSTANT_HIGH_SCORE && (margin === null || margin >= SCAN_INSTANT_HIGH_MARGIN))
+      || (margin !== null && topScore >= SCAN_INSTANT_CLEAR_SCORE && margin >= SCAN_INSTANT_CLEAR_MARGIN));
+
+  const gapNote = Number.isFinite(gap) ? `, gap ${fmtScore(gap)}` : '';
+  let outcome = 'picker';
+  let reason = 'No candidates';
+  if (!top) {
+    outcome = 'picker';
+    reason = 'Picker: no candidates';
+  } else if (!confident) {
+    outcome = 'picker';
+    reason = verified
+      ? `Picker: ${top.inliers ?? 0} inliers < ${SCAN_MATCH_MIN_INLIERS}`
+      : `Picker: score ${fmtScore(topScore)} < ${SCAN_MATCH_MIN_SCORE.toFixed(2)}${gapNote}`;
+  } else if (notInCatalog) {
+    outcome = 'picker';
+    reason = Number.isFinite(gap)
+      ? `Picker: not in catalog (gap ${fmtScore(gap)} < 0.10)`
+      : 'Picker: not in catalog';
+  } else if (ambiguousPrinting) {
+    outcome = 'picker';
+    reason = margin !== null
+      ? `Picker: ambiguous printing (score ${fmtScore(topScore)}, margin ${fmtScore(margin)})`
+      : 'Picker: ambiguous printing';
+  } else if (lowMargin) {
+    outcome = 'picker';
+    reason = `Picker: margin ${fmtScore(margin)} < ${SCAN_MATCH_MIN_MARGIN.toFixed(2)} (score ${fmtScore(topScore)})`;
+  } else if (instantAutoAdd) {
+    outcome = 'auto';
+    if (verified) {
+      reason = `Auto-add: ${top.inliers} inliers ≥ ${SCAN_INSTANT_MIN_INLIERS}`;
+    } else if (topScore >= SCAN_INSTANT_HIGH_SCORE) {
+      reason = margin !== null
+        ? `Auto-add: score ${fmtScore(topScore)} ≥ ${SCAN_INSTANT_HIGH_SCORE.toFixed(2)}, margin ${fmtScore(margin)}${gapNote}`
+        : `Auto-add: score ${fmtScore(topScore)} ≥ ${SCAN_INSTANT_HIGH_SCORE.toFixed(2)}${gapNote}`;
+    } else {
+      reason = `Auto-add: clear lead (score ${fmtScore(topScore)}, margin ${fmtScore(margin)} ≥ ${SCAN_INSTANT_CLEAR_MARGIN.toFixed(2)}${gapNote})`;
+    }
+  } else {
+    outcome = 'confirm';
+    if (verified) {
+      reason = `Confirm: ${top.inliers} inliers < ${SCAN_INSTANT_MIN_INLIERS}`;
+    } else if (margin === null) {
+      reason = `Confirm: single candidate, score ${fmtScore(topScore)} < ${SCAN_INSTANT_HIGH_SCORE.toFixed(2)}`;
+    } else if (topScore >= SCAN_INSTANT_HIGH_SCORE) {
+      reason = `Confirm: close runner-up (margin ${fmtScore(margin)} < ${SCAN_INSTANT_HIGH_MARGIN.toFixed(2)}, score ${fmtScore(topScore)}${gapNote})`;
+    } else if (topScore < SCAN_INSTANT_CLEAR_SCORE) {
+      reason = `Confirm: score ${fmtScore(topScore)} < ${SCAN_INSTANT_CLEAR_SCORE.toFixed(2)} (margin ${fmtScore(margin)}${gapNote})`;
+    } else {
+      reason = `Confirm: margin ${fmtScore(margin)} < ${SCAN_INSTANT_CLEAR_MARGIN.toFixed(2)} (score ${fmtScore(topScore)} < ${SCAN_INSTANT_HIGH_SCORE.toFixed(2)}${gapNote})`;
+    }
+  }
+
+  return { top, second, margin, confident, ambiguousPrinting, lowMargin, confidentPick, instantAutoAdd, outcome, reason };
 }
 
 // Search results, best visual match first; without scores (no photo was sent),

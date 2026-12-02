@@ -183,7 +183,20 @@ const CollectionTile = memo(function CollectionTile({ item, selected, selectMode
             height, which is what lets the grid mount only the rows in view. */}
         <div className="tcg-card-meta tcg-card-meta-single">
           <span style={{ fontSize: '0.7rem' }}>{item.set_name} • #{item.number}</span>
-          <span className="tcg-card-price"><Price value={item.price_trend} currency={item.price_currency} /></span>
+          <span
+            className="tcg-card-price"
+            title={item.price_suspect && item.market_value_source !== 'manual'
+              ? `Questionable price (${item.price_suspect_reason || 'low sample / listing-skewed'})`
+              : undefined}
+            style={{
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              ...(item.price_suspect && item.market_value_source !== 'manual' ? { color: '#fbbf24' } : {}),
+            }}
+          >
+            <Price value={item.price_trend} currency={item.price_currency} />
+            {item.price_suspect && item.market_value_source !== 'manual' ? ' ⚠' : ''}
+          </span>
         </div>
       </div>
     </div>
@@ -244,7 +257,15 @@ const CollectionRow = memo(function CollectionRow({ item, selected, selectMode, 
         {item.quantity > 1 && (
           <div style={{ fontWeight: 700, color: 'var(--text-strong)', fontSize: '0.85rem' }}>x{item.quantity}</div>
         )}
-        <div style={{ fontSize: '0.7rem', color: 'var(--accent-yellow)', fontWeight: 600 }}><Price value={item.price_trend} currency={item.price_currency} /></div>
+        <div
+          title={item.price_suspect && item.market_value_source !== 'manual'
+            ? `Questionable price (${item.price_suspect_reason || 'low sample / listing-skewed'})`
+            : undefined}
+          style={{ fontSize: '0.7rem', color: item.price_suspect && item.market_value_source !== 'manual' ? '#fbbf24' : 'var(--accent-yellow)', fontWeight: 600 }}
+        >
+          <Price value={item.price_trend} currency={item.price_currency} />
+          {item.price_suspect && item.market_value_source !== 'manual' ? ' ⚠' : ''}
+        </div>
       </td>
     </tr>
   );
@@ -304,6 +325,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
   const [duplicatesOnly, setDuplicatesOnly] = useState(false);
   const [notCheckedOutOnly, setNotCheckedOutOnly] = useState(false);
   const [rookiesOnly, setRookiesOnly] = useState(false);
+  const [suspectPriceOnly, setSuspectPriceOnly] = useState(false);
 
   // Stacking state (default to stacked)
   const [stackCards, setStackCards] = useState(true);
@@ -572,7 +594,8 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     + (favoriteOnly ? 1 : 0)
     + (duplicatesOnly ? 1 : 0)
     + (notCheckedOutOnly ? 1 : 0)
-    + (rookiesOnly ? 1 : 0);
+    + (rookiesOnly ? 1 : 0)
+    + (suspectPriceOnly ? 1 : 0);
 
   const clearAllFilters = () => {
     setSearchFilter('');
@@ -582,7 +605,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     setSealedLinkFilter([]);
     setMinPriceFilter(''); setMaxPriceFilter('');
     setTradeOnly(false); setFavoriteOnly(false); setDuplicatesOnly(false);
-    setNotCheckedOutOnly(false); setRookiesOnly(false);
+    setNotCheckedOutOnly(false); setRookiesOnly(false); setSuspectPriceOnly(false);
   };
 
   // With Magic picked, the search box also takes Scryfall syntax (t:creature c:g
@@ -652,11 +675,13 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
       const matchesMaxPrice = maxPriceFilter === '' ? true : price <= parseFloat(maxPriceFilter);
       const matchesNotCheckedOut = !notCheckedOutOnly || (item.checked_out_qty || 0) === 0;
       const matchesRookie = !rookiesOnly || isRookieCard(item);
+      const matchesSuspectPrice = !suspectPriceOnly || (!!item.price_suspect && item.market_value_source !== 'manual');
 
       return matchesSearch && matchesGame && matchesLocation && matchesRarity && matchesCondition &&
              matchesPrinting && matchesSet && matchesType && matchesSupertype &&
              matchesCmc && matchesLanguage && matchesSealedLink && matchesFavorite && matchesDuplicate &&
-             matchesGrader && matchesMinPrice && matchesMaxPrice && matchesNotCheckedOut && matchesRookie;
+             matchesGrader && matchesMinPrice && matchesMaxPrice && matchesNotCheckedOut && matchesRookie &&
+             matchesSuspectPrice;
     });
 
     if (sortBy === 'qty-desc') {
@@ -665,7 +690,7 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
       sortCardsByOrder(result, SORT_CRITERIA[sortBy] || SORT_CRITERIA['added-newest'], undefined, setsList);
     }
     return result;
-  }, [collection, searchFilter, syntaxFilter, gameFilter, locationFilter, rarityFilter, conditionFilter, printingFilter, setFilter, typeFilter, supertypeFilter, cmcFilter, languageFilter, sealedLinkFilter, favoriteOnly, isDuplicate, graderFilter, minPriceFilter, maxPriceFilter, notCheckedOutOnly, rookiesOnly, sortBy, setsList, namesReady]);
+  }, [collection, searchFilter, syntaxFilter, gameFilter, locationFilter, rarityFilter, conditionFilter, printingFilter, setFilter, typeFilter, supertypeFilter, cmcFilter, languageFilter, sealedLinkFilter, favoriteOnly, isDuplicate, graderFilter, minPriceFilter, maxPriceFilter, notCheckedOutOnly, rookiesOnly, suspectPriceOnly, sortBy, setsList, namesReady]);
 
   // Group duplicate cards if stack option is active. Each tile keeps the ids of
   // the rows it stands for, which is what a quantity edit in the popup works on.
@@ -677,6 +702,16 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
   // In select mode, render the unstacked list so every entry is individually
   // selectable and bulk actions hit real entry_ids (stacking merges rows).
   const displayCards = selectMode ? filteredCollection : processedCollection;
+
+  const { uniqueCardCount, totalCardCount } = useMemo(() => {
+    const uniqueIds = new Set();
+    let total = 0;
+    for (const item of filteredCollection) {
+      uniqueIds.add(item.card_id ?? item.entry_id);
+      total += item.quantity || 1;
+    }
+    return { uniqueCardCount: uniqueIds.size, totalCardCount: total };
+  }, [filteredCollection]);
 
   // Summed per currency and converted into the display currency; a Cardmarket
   // euro and a TCGplayer dollar are never added as they stand.
@@ -1087,6 +1122,13 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
                 </div>
               )}
 
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <input type="checkbox" id="suspectPriceOnlyOpt" checked={suspectPriceOnly} onChange={(e) => setSuspectPriceOnly(e.target.checked)} style={{ width: '14px', height: '14px', cursor: 'pointer' }} />
+                <label htmlFor="suspectPriceOnlyOpt" style={{ cursor: 'pointer', margin: 0, fontSize: '0.75rem', color: '#fbbf24', fontWeight: 600 }}>
+                  ⚠ {t('collection.suspectPricesOnly')}
+                </label>
+              </div>
+
               {activeFilterCount > 0 && (
                 <button className="btn btn-secondary" onClick={clearAllFilters} style={{ marginLeft: 'auto', fontSize: '0.72rem', padding: '0.3rem 0.7rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
                   <X size={13} /> {t('collection.clearFilters')}
@@ -1102,7 +1144,12 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
           {!loading && !selectMode && (
             <>
-              <span><strong style={{ color: 'var(--text-strong)' }}>{displayCards.length}</strong> {t('collection.cardUnit', { count: displayCards.length })}{refreshing ? ` · ${t('collection.loadingMore')}` : ''}</span>
+              <span>
+                <strong style={{ color: 'var(--text-strong)' }}>{uniqueCardCount.toLocaleString()}</strong> {t('collection.uniqueCount')}
+                {' · '}
+                <strong style={{ color: 'var(--text-strong)' }}>{totalCardCount.toLocaleString()}</strong> {t('collection.totalCount')}
+                {refreshing ? ` · ${t('collection.loadingMore')}` : ''}
+              </span>
               <span>{t('collection.totalValue')} <strong
                 style={{ color: 'var(--accent-yellow)' }}
                 title={totalValue.converted

@@ -390,6 +390,7 @@ async function setCounts(game, lang = 'English') {
     // say so instead of reporting zeros that read as "nothing is built".
     local: !!embedded,
     published: !embedded && cvScan.isBuilt(game, lang),
+    hasPublished: languages.isEnglish(lang) && typeof cvScan.hasPublished === 'function' && cvScan.hasPublished(game),
   };
 }
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 // Loaded on the first ultra-rare, so the scanner's chunk does not carry it.
 const confetti = (options) => import('canvas-confetti').then(m => m.default(options)).catch(() => {});
 import { getCardDisplayName } from '../../utils/langHelper';
@@ -83,6 +83,33 @@ export function useAddFlow({
     showToast(t('scan.autoAddCancelled'));
   };
 
+  const autoIndexedSetsRef = useRef(new Set());
+  const maybeAutoIndexSet = (card) => {
+    if (!card?._aiFallback || !card.set_id) return;
+    const game = card.game || scanGame;
+    const key = `${game}:${String(card.set_id).toLowerCase()}`;
+    if (autoIndexedSetsRef.current.has(key)) return;
+    autoIndexedSetsRef.current.add(key);
+    fetch('/api/scan-index-set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        game,
+        setId: card.set_id,
+        setName: card.set_name || card.set_id,
+        lang: scanLang,
+      }),
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (d?.status === 'started') {
+          showToast(`Set "${d.setName || card.set_name || card.set_id}" wasn't indexed — indexing in background`);
+          window.dispatchEvent(new CustomEvent('bindarr:index-started'));
+        }
+      })
+      .catch(() => {});
+  };
+
   const autoAddCard = async (card, qty = 1, overrides = null) => {
     // Mark the dup guard BEFORE the await: a fast cooldown can fire the next
     // capture before this POST resolves, and a match of the same card must hit
@@ -146,6 +173,7 @@ export function useAddFlow({
         }
 
         onAddSuccess(); // Refresh stats
+        maybeAutoIndexSet(card);
       } else {
         showToast(t('scan.errAutoAdd', { name: getCardDisplayName(card.name, autoLanguage, card.printed_name) }));
         signal('error');
@@ -207,7 +235,7 @@ export function useAddFlow({
     setSelectedCard(prev => (prev ? { ...prev, language: newLang } : prev));
   };
 
-  const closeDrawer = () => {
+  const closeDrawer = ({ saved = false } = {}) => {
     setIsDrawerOpen(false);
     setSelectedCard(null);
     setScanMatches([]);
@@ -216,7 +244,10 @@ export function useAddFlow({
     setPrinting(scanPrinting || 'Normal');
     setLanguage(langName(scanLang));
     setPurchasePrice(0);
-    rearm();
+    // After saving a card, stay disarmed ("Next card") so the scanner does not
+    // immediately re-capture the exact same card still sitting in frame. Only
+    // re-arm when closing/cancelling without saving.
+    if (!saved) rearm();
     // Restart camera on close only if stream was stopped
     ensureCamera();
   };
@@ -321,7 +352,8 @@ export function useAddFlow({
         }
 
         onAddSuccess();
-        closeDrawer();
+        maybeAutoIndexSet(selectedCard);
+        closeDrawer({ saved: true });
       } else {
         showToast(t('search.errAddCard'));
       }

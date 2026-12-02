@@ -16,7 +16,7 @@ import { SCAN_PROFILES } from './scanConstants';
 export default function ScanSettingsPanel({ settings, camera, onScanLanguage, autoScan, detectStatsStore }) {
   const { t } = useT();
   const {
-    autoAdd, setAutoAdd, autoAddDuplicates, setAutoAddDuplicates, scanGame, setScanGame, scanLang, scanBuiltLangs,
+    autoAdd, setAutoAdd, autoAddDuplicates, setAutoAddDuplicates, aiFallback, setAiFallback, preferMainSet, setPreferMainSet, scanGame, setScanGame, scanLang, scanBuiltLangs,
     scanPrinting, setScanPrinting,
     showDetectOutline, setShowDetectOutline, showDebug, setShowDebug,
     minFill, setMinFill, minSteady, setMinSteady, scanDetail, setScanDetail, profile,
@@ -53,6 +53,34 @@ export default function ScanSettingsPanel({ settings, camera, onScanLanguage, au
             type="checkbox"
             checked={autoAddDuplicates}
             onChange={(e) => setAutoAddDuplicates(e.target.checked)}
+            style={{ accentColor: 'var(--type-grass)', flexShrink: 0 }}
+          />
+        </label>
+      )}
+
+      <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}>
+        <span style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+          <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)' }}>AI Fallback (Gemini)</span>
+          <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>When a card is not in the local catalog, identify via Gemini and resolve native TCG pricing</span>
+        </span>
+        <input
+          type="checkbox"
+          checked={aiFallback}
+          onChange={(e) => setAiFallback(e.target.checked)}
+          style={{ accentColor: 'var(--type-grass)', flexShrink: 0 }}
+        />
+      </label>
+
+      {scanGame === 'mtg' && (
+        <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 0.75rem', borderRadius: 'var(--radius-sm)', cursor: 'pointer' }}>
+          <span style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Prefer Regular Printing over Promos</span>
+            <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>Auto-pick the main MTG set when a stamped promo twin (p/s) ties on artwork</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={preferMainSet}
+            onChange={(e) => setPreferMainSet(e.target.checked)}
             style={{ accentColor: 'var(--type-grass)', flexShrink: 0 }}
           />
         </label>
