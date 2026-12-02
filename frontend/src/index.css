@@ -3987,3 +3987,43 @@ button, input, select, textarea {
     grid-column: span 2;
   }
 }
+
+/* Smooth 3D binder page-turn animation (swipe, arrow keys, or Prev/Next) */
+@keyframes binderTurnNext {
+  0% {
+    opacity: 0.45;
+    transform: perspective(1400px) rotateY(14deg) translateX(22px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(0deg) translateX(0);
+  }
+}
+
+@keyframes binderTurnPrev {
+  0% {
+    opacity: 0.45;
+    transform: perspective(1400px) rotateY(-14deg) translateX(-22px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(0deg) translateX(0);
+  }
+}
+
+.binder-turn-next {
+  transform-origin: left center;
+  animation: binderTurnNext 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.binder-turn-prev {
+  transform-origin: right center;
+  animation: binderTurnPrev 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .binder-turn-next,
+  .binder-turn-prev {
+    animation: none;
+  }
+}

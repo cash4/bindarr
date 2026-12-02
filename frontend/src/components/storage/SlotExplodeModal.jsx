@@ -5,7 +5,6 @@ import { getPrintingBadgeStyle, getPrintingBadgeLabel, getFoilOverlayClass } fro
 import { getCardRarityBorder } from '../../utils/cardRarity';
 import { conditionLabel, printingLabel } from '../../utils/cardOptions';
 import { displayName } from '../../utils/languages';
-import { priceText } from '../../utils/formatPrice';
 import { useFx } from '../../utils/useFx';
 import { useT } from '../../utils/i18n';
 
@@ -133,7 +132,7 @@ export default function SlotExplodeModal({ stack, onClose, onInspect }) {
                     {conditionLabel(t, member.condition || 'Near Mint')} · {member.language || 'English'}
                   </div>
                   <div style={{ color: 'var(--accent-yellow)', fontWeight: 700, fontSize: '0.72rem' }}>
-                    {priceText(show(member.price_trend, member.price_currency))}
+                    {show(member.price_trend, member.price_currency).text}
                   </div>
                 </div>
               </button>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Image as ImageIcon, ArrowUpRight, Star, Eye, Layers, Inbox } from 'lucide-react';
 import CompartmentView, { FocusedCardInfo } from '../CompartmentView';
 import SlotExplodeModal from './SlotExplodeModal';
@@ -162,6 +162,16 @@ export default function BinderViewPanel({
   const [missingModal, setMissingModal] = useState(null);
   const [contextMenu, setContextMenu] = useState(null); // { x, y, card, slotLabel }
   const [setCatalogs, setSetCatalogs] = useState({}); // set_id -> cards[]
+  const prevPageRef = useRef(activePageIndex);
+  const prevLocRef = useRef(selectedLoc?.id);
+  let turnClass = '';
+  if (prevLocRef.current === selectedLoc?.id && prevPageRef.current !== activePageIndex) {
+    turnClass = activePageIndex > prevPageRef.current ? 'binder-turn-next' : 'binder-turn-prev';
+  }
+  useEffect(() => {
+    prevPageRef.current = activePageIndex;
+    prevLocRef.current = selectedLoc?.id;
+  }, [activePageIndex, selectedLoc?.id]);
 
   const fixedRanges = useMemo(() => parseFixedSlotRanges(selectedLoc?.fixed_slots), [selectedLoc?.fixed_slots]);
   const fixedSetIdsKey = fixedRanges ? fixedRanges.map(r => r.set_id).join(',') : '';
@@ -342,7 +352,8 @@ export default function BinderViewPanel({
     if (!activePage) return null;
     binderPages = (
       <div
-        className="binder-page-container"
+        key={`mob-${selectedLoc.id}-${targetIdx}`}
+        className={`binder-page-container ${turnClass}`}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         style={{ touchAction: 'pan-y' }}
@@ -362,7 +373,8 @@ export default function BinderViewPanel({
     // its own side of the spine instead of sliding across it.
     binderPages = (
       <div
-        className="binder-page-container"
+        key={`spread-${selectedLoc.id}-${leftIdx}-${rightIdx}`}
+        className={`binder-page-container ${turnClass}`}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
         style={{ touchAction: 'pan-y' }}
