@@ -63,7 +63,10 @@ function normalizeVisionCard(raw, hasBack = false) {
   const year = cleanText(r.year, 10).replace(/[^0-9-]/g, '');
   const brand = cleanText(r.brand, 80);
   const setName = cleanText(r.set_name, 140) || [year, brand, sport !== 'Other' ? sport : ''].filter(Boolean).join(' ');
-  const parallel = cleanText(r.parallel, 80) || 'Base';
+  const insertName = cleanText(r.insert_name, 80);
+  const isInsert = Boolean(r.is_insert || insertName);
+  let parallel = cleanText(r.parallel, 80) || 'Base';
+  if (insertName && parallel.toLowerCase() === insertName.toLowerCase()) parallel = 'Base';
   const frontBackMatch = !hasBack || r.front_back_match !== false;
   const mismatchReason = frontBackMatch ? '' : cleanText(r.mismatch_reason, 200);
   const confidenceRaw = cleanText(r.confidence, 16).toLowerCase();
@@ -79,6 +82,8 @@ function normalizeVisionCard(raw, hasBack = false) {
     number: cleanText(r.number, 40).replace(/^#/, ''),
     team: cleanText(r.team, 80),
     parallel,
+    insert_name: insertName,
+    is_insert: isInsert,
     serial_number: cleanText(r.serial_number, 32),
     is_rookie: !!r.is_rookie,
     is_auto: !!r.is_auto,
@@ -120,7 +125,9 @@ const VISION_PROMPT = [
   '  "set_name": string (e.g. "2024 Topps Chrome Baseball"),',
   '  "number": string (card number without leading #, e.g. "17" or "US175"),',
   '  "team": string,',
-  '  "parallel": string ("Base" if standard, otherwise parallel/insert name),',
+  '  "parallel": string ("Base" if standard finish, otherwise finish/color/numbered parallel like "Refractor" or "Gold /50" — do NOT put insert subset names here),',
+  '  "insert_name": string (insert subset name like "Own the Game" or "Stars of MLB" if this is an insert, else ""),',
+  '  "is_insert": boolean (true if this card is an insert subset rather than the base set),',
   '  "serial_number": string (e.g. "42/99" or ""),',
   '  "is_rookie": boolean,',
   '  "is_auto": boolean,',
@@ -156,10 +163,15 @@ function normalizeCardsightDetection(det, requestedSport) {
   const brand = cleanText(card.manufacturer || card.brand || setObj.manufacturer, 80);
   const releaseName = cleanText(card.releaseName || setObj.name, 120);
   const rawSetName = cleanText(card.setName, 120);
+  const isInsertSubset = Boolean(
+    rawSetName
+    && !/^base(\s+set)?$/i.test(rawSetName)
+    && !releaseName.toLowerCase().includes(rawSetName.toLowerCase())
+  );
   const setParts = [];
   if (year && releaseName && !releaseName.includes(year)) setParts.push(year);
   if (releaseName) setParts.push(releaseName);
-  if (rawSetName && !/^base(\s+set)?$/i.test(rawSetName) && !releaseName.toLowerCase().includes(rawSetName.toLowerCase())) {
+  if (isInsertSubset) {
     setParts.push(rawSetName);
   }
   const setName = setParts.join(' ').slice(0, 140) || [year, brand, sport !== 'Other' ? sport : ''].filter(Boolean).join(' ');
@@ -167,7 +179,7 @@ function normalizeCardsightDetection(det, requestedSport) {
   const topParallel = Array.isArray(card.parallelSuggestions) && card.parallelSuggestions.length
     ? (card.parallelSuggestions.find(p => String(p?.confidence || '').toLowerCase() === 'high') || card.parallelSuggestions[0])
     : null;
-  const parallel = cleanText(
+  let parallel = cleanText(
     card.parallelName
       || (typeof card.parallel === 'string' ? card.parallel : card.parallel?.name)
       || (topParallel && String(topParallel.confidence || '').toLowerCase() === 'high' ? topParallel.name : ''),
@@ -175,6 +187,9 @@ function normalizeCardsightDetection(det, requestedSport) {
   ) || 'Base';
   const rarityText = cleanText(card.rarity || card.fields?.RARITY || '', 80);
   const attributes = Array.isArray(card.attributes) ? card.attributes.map(a => String(a).toLowerCase()) : [];
+  const isInsert = Boolean(card.isInsert || isInsertSubset || attributes.includes('insert'));
+  const insertName = isInsert ? cleanText(card.insertName || (isInsertSubset ? rawSetName : ''), 80) : '';
+  if (insertName && parallel.toLowerCase() === insertName.toLowerCase()) parallel = 'Base';
   const isRookie = Boolean(card.isRookie || card.rookie || /rookie|\brc\b/i.test(rarityText) || attributes.some(a => a.includes('rookie') || a === 'rc'));
   const isAuto = Boolean(card.isAuto || card.autograph || /auto/i.test(rarityText) || /auto/i.test(parallel) || attributes.some(a => a.includes('auto')));
   const isRelic = Boolean(card.isRelic || card.memorabilia || /relic|patch|jersey|mem/i.test(rarityText) || attributes.some(a => /relic|patch|mem/.test(a)));
@@ -205,6 +220,8 @@ function normalizeCardsightDetection(det, requestedSport) {
     number: cleanText(card.number || card.cardNumber, 40).replace(/^#/, ''),
     team: cleanText(card.team || card.teamName || card.fields?.TEAM || '', 80),
     parallel,
+    insert_name: insertName,
+    is_insert: isInsert,
     serial_number: cleanText(serialRaw, 32),
     is_rookie: isRookie,
     is_auto: isAuto,
@@ -1003,16 +1020,20 @@ router.post('/cards', async (req, res) => {
     const setName = cleanText(body.set_name, 140) || [year, brand, sport !== 'Other' ? sport : ''].filter(Boolean).join(' ') || 'Sports Cards';
     const number = cleanText(body.number, 40).replace(/^#/, '');
     const team = cleanText(body.team, 80);
-    const parallel = cleanText(body.parallel, 80) || 'Base';
+    const insertName = cleanText(body.insert_name, 80);
+    const isInsert = Boolean(body.is_insert || insertName);
+    let parallel = cleanText(body.parallel, 80) || 'Base';
+    if (insertName && parallel.toLowerCase() === insertName.toLowerCase()) parallel = 'Base';
     const serialNumber = cleanText(body.serial_number, 32);
 
     const parsedQty = readQuantity(body.quantity, { fallback: 1 });
     if (parsedQty.error) return res.status(400).json({ error: parsedQty.error });
     const qty = parsedQty.value;
     const condition = CONDITIONS.includes(body.condition) ? body.condition : 'Near Mint';
+    const hasRealParallel = Boolean(parallel && parallel.toLowerCase() !== 'base');
     const printing = isValidPrinting(body.printing)
       ? String(body.printing).trim()
-      : (parallel && parallel.toLowerCase() !== 'base' ? parallel.slice(0, 60) : 'Normal');
+      : (hasRealParallel ? parallel.slice(0, 60) : (isInsert ? 'Insert' : 'Normal'));
     const grader = GRADERS.includes(body.grader) ? body.grader : 'Raw';
     const rawGrade = body.grade !== '' && body.grade != null ? Number(body.grade) : NaN;
     const grade = grader !== 'Raw' && Number.isFinite(rawGrade) && rawGrade >= 1 && rawGrade <= 10 ? rawGrade : null;
@@ -1027,6 +1048,8 @@ router.post('/cards', async (req, res) => {
 
     const tags = [];
     if (team) tags.push(team);
+    if (isInsert) tags.push('Insert');
+    if (insertName) tags.push(insertName);
     if (parallel && parallel !== 'Base') tags.push(parallel);
     if (body.is_rookie) tags.push('Rookie');
     if (body.is_auto) tags.push('Auto');
@@ -1137,7 +1160,13 @@ router.post('/cards', async (req, res) => {
       imageUrlBack = `/api/card-art/${encodeURIComponent(backId)}.png`;
     }
 
-    const displayName = parallel && parallel !== 'Base' ? `${player} (${parallel})` : player;
+    const displayName = insertName && hasRealParallel
+      ? `${player} (${insertName} - ${parallel})`
+      : insertName
+        ? `${player} (${insertName})`
+        : hasRealParallel
+          ? `${player} (${parallel})`
+          : player;
     const ids = await db.withTransaction(async () => {
       if (existing) {
         await db.run(

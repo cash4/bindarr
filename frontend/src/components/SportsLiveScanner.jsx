@@ -475,7 +475,9 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
               ...c,
               quantity: 1,
               condition: 'Near Mint',
-              printing: c.parallel && c.parallel.toLowerCase() !== 'base' ? c.parallel : 'Normal',
+              printing: (c.parallel && c.parallel.toLowerCase() !== 'base' && c.parallel.toLowerCase() !== String(c.insert_name || '').toLowerCase())
+                ? c.parallel
+                : (c.is_insert || c.insert_name ? 'Insert' : 'Normal'),
               market_value: c.market_value ?? null,
               grader: c.grader || 'Raw',
               grade: c.grade ?? null,
@@ -565,6 +567,9 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const openReview = (item) => {
     const c = item.card || {};
     const parallel = c.parallel || 'Base';
+    const insertName = c.insert_name || '';
+    const isInsert = Boolean(c.is_insert || insertName);
+    const hasRealParallel = parallel.toLowerCase() !== 'base' && parallel.toLowerCase() !== insertName.toLowerCase();
     setActiveReviewId(item.id);
     setReviewForm({
       sport: SPORTS.includes(c.sport) ? c.sport : 'Baseball',
@@ -575,13 +580,15 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
       number: c.number || '',
       team: c.team || '',
       parallel,
+      insert_name: insertName,
+      is_insert: isInsert,
       serial_number: c.serial_number || '',
       is_rookie: !!c.is_rookie,
       is_auto: !!c.is_auto,
       is_relic: !!c.is_relic,
       quantity: 1,
       condition: 'Near Mint',
-      printing: parallel.toLowerCase() !== 'base' ? parallel : 'Normal',
+      printing: hasRealParallel ? parallel : (isInsert ? 'Insert' : 'Normal'),
       purchase_price: '',
       market_value: c.market_value != null ? String(c.market_value) : '',
       grader: c.grader || 'Raw',

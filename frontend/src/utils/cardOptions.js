@@ -33,6 +33,7 @@ const EDITION_PRINTINGS = [
 ];
 const SPORTS_PRINTINGS = [
   { value: 'Normal', label: 'Base' },
+  { value: 'Insert', label: 'Insert' },
   { value: 'Chrome', label: 'Chrome' },
   { value: 'Refractor', label: 'Refractor' },
   { value: 'Prizm', label: 'Prizm' },
