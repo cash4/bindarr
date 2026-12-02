@@ -713,15 +713,15 @@ function CollectionList({ active = true, statsTrigger, onUpdate, showToast, sele
     return { uniqueCardCount: uniqueIds.size, totalCardCount: total };
   }, [filteredCollection]);
 
-  // Summed per currency and converted into the display currency; a Cardmarket
-  // euro and a TCGplayer dollar are never added as they stand.
+  // Summed over the unstacked filtered rows so each copy's own finish/grade
+  // price counts accurately whether "Split by finish" is on or off.
   const { fx, currency: displayCurrency } = useFx();
   const totalValue = useMemo(
     () => totalPrices(
-      displayCards.map(item => ({ amount: (item.price_trend || 0) * (item.quantity || 1), currency: item.price_currency })),
+      filteredCollection.map(item => ({ amount: (item.price_trend || 0) * (item.quantity || 1), currency: item.price_currency })),
       displayCurrency, fx
     ),
-    [displayCards, displayCurrency, fx]
+    [filteredCollection, displayCurrency, fx]
   );
 
   // Stable across renders unless the selection or select mode changes, and the
