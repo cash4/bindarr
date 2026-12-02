@@ -325,12 +325,14 @@ async function bulkAdd(req, res) {
   // Then every add in one transaction, sequentially — placement resolves against
   // the rows already inserted — and each in its own savepoint, so a card that fails
   // does not take the others with it.
+  let totalUnplaced = 0;
   try {
     await db.withTransaction(async () => {
       for (const { card_id, resolvedCard } of ready) {
         try {
           const result = await addCardToCollection(req.user, { ...shared, card_id }, { resolvedCard });
           added.push({ card_id, id: result.id });
+          if (result.unplaced) totalUnplaced += Number(result.unplaced) || 0;
         } catch (error) {
           failure(card_id, error);
         }
@@ -343,11 +345,15 @@ async function bulkAdd(req, res) {
   // Nothing added: answer with the failures' own status when they all agree it
   // was the request (a 400 for a bad condition), not a blanket 500.
   const allClient = failed.every(f => f.status < 500);
+  const unplacedSuffix = shared.location_id && totalUnplaced > 0
+    ? ` (${totalUnplaced} stayed in Unsorted)`
+    : '';
   res.status(failed.length && !added.length ? (allClient ? failed[0].status : 500) : 200).json({
     message: failed.length
-      ? `Added ${added.length} of ${card_ids.length} cards; ${failed.length} failed.`
-      : `Added ${added.length} card${added.length === 1 ? '' : 's'}${qty.value > 1 ? ` (x${qty.value} each)` : ''} to collection.`,
+      ? `Added ${added.length} of ${card_ids.length} cards; ${failed.length} failed.${unplacedSuffix}`
+      : `Added ${added.length} card${added.length === 1 ? '' : 's'}${qty.value > 1 ? ` (x${qty.value} each)` : ''} to collection.${unplacedSuffix}`,
     added: added.length,
+    unplaced: totalUnplaced,
     failed
   });
 }

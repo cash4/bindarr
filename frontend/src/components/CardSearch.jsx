@@ -80,6 +80,10 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
   } = useMultiSelect({ showToast });
   const [bulkAdding, setBulkAdding] = useState(false);
 
+  // Optional destination container for single, rapid, and bulk adds ('' = Unsorted).
+  const [locations, setLocations] = useState([]);
+  const [targetLocationId, setTargetLocationId] = useState('');
+
   // Set-code autocomplete, sourced from the sets already cached in the DB.
   const [knownSets, setKnownSets] = useState([]);
 
@@ -334,6 +338,22 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
     else openQuickAdd(card);
   };
 
+  const matchingLocations = useMemo(() => (
+    locations.filter(l => !l.game || l.game === 'all' || l.game === game)
+  ), [locations, game]);
+  const effectiveLocationId = targetLocationId && matchingLocations.some(l => String(l.id) === String(targetLocationId))
+    ? Number(targetLocationId)
+    : null;
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/locations')
+      .then(r => (r.ok ? r.json() : []))
+      .then(list => { if (!cancelled && Array.isArray(list)) setLocations(list); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isDrawerOpen, selectMode, rapidMode]);
+
   const handleBulkAdd = async () => {
     const ids = filteredAndSortedCards.filter(c => selectedIds.has(c.id)).map(c => c.id);
     if (ids.length === 0) { showToast(t('search.errNoneSelected')); return; }
@@ -349,7 +369,8 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
           printing,
           language,
           purchase_price: parseFloat(purchasePrice) || 0,
-          game
+          game,
+          location_id: effectiveLocationId,
         })
       });
       const data = await response.json().catch(() => ({}));
@@ -388,7 +409,7 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
         language,
         purchase_price: parseFloat(purchasePrice) || 0,
         game,
-        location_id: null
+        location_id: effectiveLocationId
       })
     });
     const data = await response.json().catch(() => ({}));
@@ -611,7 +632,7 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
           printing,
           language,
           purchase_price: parseFloat(purchasePrice) || 0,
-          location_id: null,
+          location_id: effectiveLocationId,
           grader,
           grade: grade === '' ? null : parseFloat(grade),
           cert_number: certNumber.trim() || null
@@ -818,6 +839,19 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
               title={t('search.copiesPerEnter')}
               style={{ width: '80px', fontSize: '0.75rem' }}
             />
+            {matchingLocations.length > 0 && (
+              <select
+                className="select-control"
+                aria-label="Destination container"
+                title="Destination container"
+                value={effectiveLocationId ?? ''}
+                onChange={(e) => setTargetLocationId(e.target.value)}
+                style={{ fontSize: '0.75rem', maxWidth: '190px' }}
+              >
+                <option value="">Unsorted</option>
+                {matchingLocations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+            )}
             {rapidBusy && (
               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                 {rapidProgress ? t('search.addingProgress', rapidProgress) : t('search.adding')}
@@ -977,6 +1011,19 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
             title={t('search.copiesEachSelected')}
             style={{ fontSize: '0.72rem', width: '70px', padding: '0.3rem 0.4rem' }}
           />
+          {matchingLocations.length > 0 && (
+            <select
+              className="select-control"
+              aria-label="Destination container"
+              title="Destination container"
+              value={effectiveLocationId ?? ''}
+              onChange={(e) => setTargetLocationId(e.target.value)}
+              style={{ fontSize: '0.72rem', maxWidth: '175px', padding: '0.3rem 0.4rem' }}
+            >
+              <option value="">Unsorted</option>
+              {matchingLocations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </select>
+          )}
           <button
             className="btn btn-primary"
             style={{ fontSize: '0.72rem', padding: '0.3rem 0.6rem' }}
@@ -1161,6 +1208,20 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
                 grader={grader} grade={grade} certNumber={certNumber}
                 onGrader={setGrader} onGrade={setGrade} onCertNumber={setCertNumber}
               />
+
+              {matchingLocations.length > 0 && (
+                <div className="form-group" style={{ marginTop: '0.75rem' }}>
+                  <label>Add to container</label>
+                  <select
+                    className="select-control"
+                    value={effectiveLocationId ?? ''}
+                    onChange={(e) => setTargetLocationId(e.target.value)}
+                  >
+                    <option value="">Unsorted (no container)</option>
+                    {matchingLocations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                  </select>
+                </div>
+              )}
 
               <div className="quick-add-footer" style={{ marginTop: '1.25rem', paddingTop: '1rem' }}>
                 <div className="quick-add-footer-actions">

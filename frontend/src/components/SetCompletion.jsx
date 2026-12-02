@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useCallback, useRef } from 'react';
+import { memo, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Search, RefreshCw, ShoppingCart, Plus, Minus, Trash2, X, Heart, LayoutGrid, List } from 'lucide-react';
 import CardImage from './CardImage';
 import CardImageZoom from './CardImageZoom';
@@ -75,6 +75,9 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   const [bulkRemoving, setBulkRemoving] = useState(false);
   const [bulkPrinting, setBulkPrinting] = useState('Normal');
   const [bulkQty, setBulkQty] = useState(1);
+  // Optional destination container for click-to-add and bulk-add ('' = Unsorted).
+  const [locations, setLocations] = useState([]);
+  const [targetLocationId, setTargetLocationId] = useState('');
   const seq = useRef(0);
   const setsKeyRef = useRef(`${game}/${lang}`);
 
@@ -276,6 +279,24 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     ? `${t('fx.convertedTotal', { currency: missingTotal.currency, date: missingTotal.date })} · ${t('fx.subtotals', { list: parts.map(([cur, v]) => priceText(v, cur)).join(' · ') })}`
     : undefined;
 
+  const activeGame = (data && data.game) || game;
+  const matchingLocations = useMemo(() => (
+    locations.filter(l => !l.game || l.game === 'all' || l.game === activeGame)
+  ), [locations, activeGame]);
+  const effectiveLocationId = targetLocationId && matchingLocations.some(l => String(l.id) === String(targetLocationId))
+    ? Number(targetLocationId)
+    : null;
+
+  useEffect(() => {
+    if (!active) return undefined;
+    let cancelled = false;
+    fetch('/api/locations')
+      .then(r => (r.ok ? r.json() : []))
+      .then(list => { if (!cancelled && Array.isArray(list)) setLocations(list); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [active, target, selectMode]);
+
   const quickAddCard = async (card, e, printingOverride = null, qtyOverride = 1) => {
     if (e) {
       e.preventDefault();
@@ -303,6 +324,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
           condition: 'Near Mint',
           printing: chosenPrinting,
           language: langName((data && data.lang) || lang),
+          location_id: effectiveLocationId,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -311,9 +333,13 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
         ? body.ids
         : (body.id ? [body.id] : []);
       const name = displayName(card);
-      const toastMsg = printingOverride
+      const baseToast = printingOverride
         ? t('sets.addedPrinting', { name: qty > 1 ? `${qty}× ${name}` : name, printing: printingLabel(t, chosenPrinting, card.game) })
         : t('sets.addedOne', { name: qty > 1 ? `${qty}× ${name}` : name });
+      const placeLabel = body.placement?.label;
+      const toastMsg = placeLabel
+        ? `${baseToast} → ${placeLabel}${body.unplaced > 0 ? ` (${body.unplaced} in Unsorted)` : ''}`
+        : (effectiveLocationId && body.unplaced > 0 ? `${baseToast} (stayed in Unsorted)` : baseToast);
       const undoOpts = entryIds.length ? {
         actionLabel: t('toast.undo'),
         onAction: async () => {
@@ -438,12 +464,23 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
           condition: 'Near Mint',
           printing: effectiveBulkPrinting,
           language: langName((data && data.lang) || lang),
+          location_id: effectiveLocationId,
         }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || t('sets.errAdd'));
       const addedCount = Number(body.added ?? ids.length) || ids.length;
-      showToast && showToast(t('sets.addedMany', { count: addedCount }));
+      const targetLoc = effectiveLocationId
+        ? matchingLocations.find(l => Number(l.id) === effectiveLocationId)
+        : null;
+      const unplacedNote = effectiveLocationId && body.unplaced > 0
+        ? ` (${body.unplaced} stayed in Unsorted)`
+        : '';
+      showToast && showToast(
+        targetLoc
+          ? `${t('sets.addedMany', { count: addedCount })} → ${targetLoc.name}${unplacedNote}`
+          : t('sets.addedMany', { count: addedCount })
+      );
       exitSelect();
       onAddSuccess && onAddSuccess();
       if (target) load(target);
@@ -864,6 +901,21 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                 />
                 {t('sets.splitByFinish')}
               </label>
+              {matchingLocations.length > 0 && (
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  <span>Add to:</span>
+                  <select
+                    className="select-control"
+                    aria-label="Destination container"
+                    value={effectiveLocationId ?? ''}
+                    onChange={(e) => setTargetLocationId(e.target.value)}
+                    style={{ fontSize: '0.78rem', padding: '0.3rem 0.5rem', width: 'auto', maxWidth: '210px' }}
+                  >
+                    <option value="">Unsorted</option>
+                    {matchingLocations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                  </select>
+                </label>
+              )}
               <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <div className="sub-nav-tabs" style={{ margin: 0 }}>
                   <button
@@ -948,6 +1000,19 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                 onBlur={() => setBulkQty(Math.max(1, Math.min(99, parseInt(bulkQty, 10) || 1)))}
                 style={{ fontSize: '0.72rem', padding: '0.28rem 0.4rem', width: '54px', textAlign: 'center' }}
               />
+              {matchingLocations.length > 0 && (
+                <select
+                  className="select-control"
+                  aria-label="Destination container"
+                  title="Destination container"
+                  value={effectiveLocationId ?? ''}
+                  onChange={(e) => setTargetLocationId(e.target.value)}
+                  style={{ fontSize: '0.72rem', padding: '0.28rem 0.45rem', width: 'auto', maxWidth: '180px' }}
+                >
+                  <option value="">Unsorted</option>
+                  {matchingLocations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                </select>
+              )}
               <button
                 type="button"
                 className="btn btn-primary"
