@@ -35,10 +35,15 @@ function parseFixedSlotRanges(stored) {
 // button), and the open page or spread with the focused card's details below.
 // Page index, handlers and drag state all belong to LocationManager.
 
-export function BinderPageNav({ compartments, activePageIndex, setActivePageIndex, isMobile, selectedLoc, handleAddCompartment, artworkAvailable, setArtworkOpen }) {
+export function BinderPageNav({
+  compartments, activePageIndex, setActivePageIndex, isMobile, selectedLoc,
+  handleAddCompartment, artworkAvailable, setArtworkOpen,
+  hideEmptyPages = false, onToggleHideEmpty = null, totalPageCount = null,
+}) {
   const { t } = useT();
+  const total = totalPageCount ?? compartments.length;
   return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '1rem', margin: '0.2rem 0', background: 'rgba(0,0,0,0.1)', padding: '0.4rem', borderRadius: 'var(--radius-sm)' }}>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.75rem', flexWrap: 'wrap', margin: '0.2rem 0', background: 'rgba(0,0,0,0.1)', padding: '0.4rem', borderRadius: 'var(--radius-sm)' }}>
       <button
         type="button"
         className="btn btn-secondary"
@@ -54,7 +59,7 @@ export function BinderPageNav({ compartments, activePageIndex, setActivePageInde
       </button>
       <select
         className="select-control"
-        value={activePageIndex}
+        value={Math.min(activePageIndex, Math.max(0, compartments.length - 1))}
         onChange={(e) => {
           if (e.target.value === '__add_new__') {
             handleAddCompartment();
@@ -66,7 +71,7 @@ export function BinderPageNav({ compartments, activePageIndex, setActivePageInde
       >
         {compartments.map((c, idx) => (
           <option key={c.id} value={idx}>
-            {c.display_label || t('loc.pageName', { number: idx + 1 })} ({idx + 1}/{compartments.length})
+            {c.display_label || t('loc.pageName', { number: c.idx || (idx + 1) })} ({c.idx || (idx + 1)}/{total})
           </option>
         ))}
         <option value="__add_new__" disabled={!!selectedLoc.locked}>+ {t('loc.addPage')}</option>
@@ -87,6 +92,22 @@ export function BinderPageNav({ compartments, activePageIndex, setActivePageInde
       >
         {t('loc.next')}
       </button>
+      {onToggleHideEmpty && total > 1 && (
+        <label
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.74rem', color: 'var(--text-secondary)', cursor: 'pointer', margin: 0, userSelect: 'none' }}
+          title="Hide binder pages that currently have no owned cards"
+        >
+          <input
+            type="checkbox"
+            checked={hideEmptyPages}
+            onChange={(e) => onToggleHideEmpty(e.target.checked)}
+            style={{ accentColor: 'var(--type-grass)', cursor: 'pointer' }}
+          />
+          <span>
+            Hide empty{hideEmptyPages ? ` (${compartments.length}/${total})` : ''}
+          </span>
+        </label>
+      )}
       {artworkAvailable && <button
         type="button"
         className="btn btn-secondary"
@@ -101,7 +122,7 @@ export function BinderPageNav({ compartments, activePageIndex, setActivePageInde
 }
 
 export default function BinderViewPanel({
-  compartments, cardsByCompartment, cardsInActiveLocation, selectedLoc, locations, setsList,
+  compartments, allCompartments = null, cardsByCompartment, cardsInActiveLocation, selectedLoc, locations, setsList,
   isMobile, activePageIndex, handleTouchStart, handleTouchEnd,
   handleAddCompartment, handleReorderCompartment, handleMoveCompartmentToBinder, handleRenameCompartment,
   handleSetCapacity, handleRemoveCompartment, handleToggleCompartmentLock, openCompartmentRules,
@@ -146,10 +167,13 @@ export default function BinderViewPanel({
   }, [fixedSetIdsKey, selectedLoc?.game]);
 
   // Map compartmentId -> Map<pocketIdx (0-based), missingCard> for fixed-slot binders.
+  // Always computed against the full physical page list (allCompartments) so
+  // hiding empty pages never shifts the reserved card numbers on visible pages.
+  const fullPages = allCompartments || compartments;
   const missingByPage = useMemo(() => {
     const out = new Map();
-    if (!fixedRanges || fixedRanges.length === 0 || compartments.length === 0) return out;
-    const ordered = [...compartments].sort((a, b) => a.idx - b.idx);
+    if (!fixedRanges || fixedRanges.length === 0 || fullPages.length === 0) return out;
+    const ordered = [...fullPages].sort((a, b) => a.idx - b.idx);
     const pageSpans = [];
     let nextSlot = 1;
     for (const c of ordered) {
@@ -176,7 +200,7 @@ export default function BinderViewPanel({
       }
     }
     return out;
-  }, [fixedRanges, setCatalogs, compartments]);
+  }, [fixedRanges, setCatalogs, fullPages]);
 
   if (compartments.length === 0) return null;
   const pageProps = (c, i) => ({

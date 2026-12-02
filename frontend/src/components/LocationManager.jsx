@@ -196,6 +196,19 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
   };
 
   const [activePageIndex, setActivePageIndex] = useState(0);
+  const [hideEmptyPages, setHideEmptyPages] = useState(false);
+  useEffect(() => {
+    if (!selectedLocationId) { setHideEmptyPages(false); return; }
+    setHideEmptyPages(localStorage.getItem(`bindarr_hide_empty_${selectedLocationId}`) === '1');
+  }, [selectedLocationId]);
+  const handleToggleHideEmpty = useCallback((next) => {
+    setHideEmptyPages(next);
+    setActivePageIndex(0);
+    if (selectedLocationId) {
+      if (next) localStorage.setItem(`bindarr_hide_empty_${selectedLocationId}`, '1');
+      else localStorage.removeItem(`bindarr_hide_empty_${selectedLocationId}`);
+    }
+  }, [selectedLocationId]);
   const [binderActiveEntryId, setBinderActiveEntryId] = useState(null);
   const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
   // Stacked = single-column layout (matches the 1024px CSS breakpoint). Below it,
@@ -1610,18 +1623,25 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
               </div>
             )}
 
-            {viewMode === 'layout' && isBinderType && compartments.length > 0 && (
-              <BinderPageNav
-                compartments={compartments}
-                activePageIndex={activePageIndex}
-                setActivePageIndex={setActivePageIndex}
-                isMobile={isMobile}
-                selectedLoc={selectedLoc}
-                handleAddCompartment={handleAddCompartment}
-                artworkAvailable={artworkAvailable}
-                setArtworkOpen={setArtworkOpen}
-              />
-            )}
+            {viewMode === 'layout' && isBinderType && compartments.length > 0 && (() => {
+              const nonEmpty = compartments.filter(c => (cardsByCompartment.get(c.id) || []).length > 0);
+              const visibleComps = hideEmptyPages && nonEmpty.length > 0 ? nonEmpty : compartments;
+              return (
+                <BinderPageNav
+                  compartments={visibleComps}
+                  activePageIndex={Math.min(activePageIndex, Math.max(0, visibleComps.length - 1))}
+                  setActivePageIndex={setActivePageIndex}
+                  isMobile={isMobile}
+                  selectedLoc={selectedLoc}
+                  handleAddCompartment={handleAddCompartment}
+                  artworkAvailable={artworkAvailable}
+                  setArtworkOpen={setArtworkOpen}
+                  hideEmptyPages={hideEmptyPages}
+                  onToggleHideEmpty={handleToggleHideEmpty}
+                  totalPageCount={compartments.length}
+                />
+              );
+            })()}
 
             {viewMode === 'overview' && (
               <ContainerOverview
@@ -1636,16 +1656,20 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
               />
             )}
             <div style={{ display: viewMode === 'layout' ? 'flex' : 'none', flexDirection: 'column', gap: isBinderType ? '1rem' : '0.6rem' }}>
-              {isBinderType ? (
+              {isBinderType ? (() => {
+                const nonEmpty = compartments.filter(c => (cardsByCompartment.get(c.id) || []).length > 0);
+                const visibleComps = hideEmptyPages && nonEmpty.length > 0 ? nonEmpty : compartments;
+                return (
                 <BinderViewPanel
-                  compartments={compartments}
+                  compartments={visibleComps}
+                  allCompartments={compartments}
                   cardsByCompartment={cardsByCompartment}
                   cardsInActiveLocation={cardsInActiveLocation}
                   selectedLoc={selectedLoc}
                   locations={locations}
                   setsList={setsList}
                   isMobile={isMobile}
-                  activePageIndex={activePageIndex}
+                  activePageIndex={Math.min(activePageIndex, Math.max(0, visibleComps.length - 1))}
                   handleTouchStart={handleTouchStart}
                   handleTouchEnd={handleTouchEnd}
                   handleAddCompartment={handleAddCompartment}
@@ -1674,7 +1698,8 @@ function LocationManager({ active = true, statsTrigger, onUpdate, showToast, sel
                   showToast={showToast}
                   onCardAdded={onUpdate}
                 />
-              ) : (
+                );
+              })() : (
                 <BoxViewPanel
                   compartments={compartments}
                   cardsByCompartment={cardsByCompartment}

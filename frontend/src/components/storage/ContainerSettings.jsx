@@ -257,6 +257,44 @@ export default function ContainerSettingsModal({
                 <button type="button" className="btn btn-secondary" onClick={() => setFixedDraft([...fixedDraft, { set_id: '', start_slot: 1, max_number: '' }])} style={{ alignSelf: 'flex-start', fontSize: '0.72rem', padding: '0.25rem 0.5rem' }}>
                   <Plus size={12} /> {t('loc.fixedSlotsAdd')}
                 </button>
+                {(() => {
+                  let maxSlot = 0;
+                  for (const row of fixedDraft) {
+                    if (!row.set_id) continue;
+                    const setObj = setsList.find(s => s.id === row.set_id);
+                    const count = Number(row.max_number) || Number(setObj?.total) || Number(setObj?.printed_total) || 0;
+                    if (count > 0) {
+                      const end = (Number(row.start_slot) || 1) + count - 1;
+                      if (end > maxSlot) maxSlot = end;
+                    }
+                  }
+                  if (maxSlot <= 0) return null;
+                  const cap = Math.max(1, Number(capacityDraft) || 9);
+                  const suggestedPages = Math.min(500, Math.ceil(maxSlot / cap));
+                  const currentPages = Number(countDraft) || 0;
+                  return (
+                    <div style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap',
+                      padding: '0.45rem 0.6rem', borderRadius: 'var(--radius-sm)',
+                      background: 'rgba(59,130,246,0.1)', border: '1px solid rgba(59,130,246,0.3)',
+                      fontSize: '0.72rem', color: 'var(--text-primary)',
+                    }}>
+                      <span>
+                        Suggested: <strong>{suggestedPages} pages</strong> ({maxSlot} slots at {cap}/page)
+                      </span>
+                      {currentPages !== suggestedPages && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => setCountDraft(String(suggestedPages))}
+                          style={{ fontSize: '0.7rem', padding: '0.2rem 0.5rem' }}
+                        >
+                          Set to {suggestedPages} pages
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
                 <span style={{ color: 'var(--text-muted)', fontSize: '0.68rem', lineHeight: 1.35 }}>{t('loc.fixedSlotsOverflow')}</span>
               </>
             )}

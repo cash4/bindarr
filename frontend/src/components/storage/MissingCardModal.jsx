@@ -9,7 +9,6 @@ import AddToListSelect from '../AddToListSelect';
 import { CONDITIONS, conditionLabel, getPrintings, printingLabel } from '../../utils/cardOptions';
 import { tcgplayerUrl, cardmarketUrl, searchUrl } from '../../utils/marketplaceLinks';
 import { displayName } from '../../utils/languages';
-import { priceText } from '../../utils/formatPrice';
 import { useFx } from '../../utils/useFx';
 import { useT } from '../../utils/i18n';
 import { onActivateKey } from '../../utils/a11y';
@@ -35,7 +34,13 @@ export default function MissingCardModal({
   const tcgUrl = tcgplayerUrl(card);
   const cmUrl = cardmarketUrl(card);
   const fallbackSearch = !tcgUrl && !cmUrl ? searchUrl(card) : null;
-  const priceVal = card.price ?? card.price_trend ?? null;
+  const variantMatch = Array.isArray(card.variants)
+    ? card.variants.find(v => String(v.printing || '').toLowerCase() === String(printing || '').toLowerCase())
+    : null;
+  const priceVal = (variantMatch && variantMatch.price != null ? variantMatch.price : null)
+    ?? card.price
+    ?? card.price_trend
+    ?? null;
 
   const handleAddToBinder = async (e) => {
     e.preventDefault();
@@ -155,7 +160,7 @@ export default function MissingCardModal({
                     TCG Market Price
                   </div>
                   <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--accent-yellow)', marginTop: '0.1rem' }}>
-                    {priceVal != null ? priceText(show(priceVal, card.price_currency)) : '—'}
+                    {priceVal != null ? show(priceVal, card.price_currency).text : '—'}
                   </div>
                 </div>
               </div>

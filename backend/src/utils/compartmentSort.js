@@ -246,10 +246,11 @@ function normalizeFixedSlots(input) {
   return JSON.stringify(out);
 }
 
-// The sets table keys Scryfall sets as "mtg-<code>" while MTG cards carry the
-// bare code, so compare on the bare form.
+// The sets table keys provider sets with game prefixes ("mtg-<code>",
+// "lorcana-<code>", "yugioh-<code>", etc.) while cards may carry the bare code,
+// so compare on the bare form across every game.
 function fixedSetKey(setId) {
-  return String(setId || '').toLowerCase().replace(/^mtg-/, '');
+  return String(setId || '').toLowerCase().replace(/^(?:mtg|lorcana|yugioh|riftbound|onepiece|swu|fab|digimon|sports)-/, '');
 }
 
 // Stored config -> ranges with an inclusive `end` slot, or null when off. A set
