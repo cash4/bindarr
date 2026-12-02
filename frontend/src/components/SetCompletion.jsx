@@ -22,6 +22,7 @@ import { filterCards, isComplete, purchaseList, valueParts, cardAttributes, isRo
 import { buildMassEntry, massEntryPage } from '../utils/tcgMassEntryUrl';
 import { useTabParam, setTabParam } from '../utils/router';
 import { setParam, parseSetParam } from '../utils/routes';
+import { isEditableTarget, printingForShortcutKey, shortcutHintsForGame, measureGridColumns, nextGridIndex } from '../utils/cardShortcuts';
 
 // Every game's set-id prefix ('mtg-', 'yugioh-'...), stripped for display. From the
 // registry, so a new game's codes do not show up with the prefix on screen.
@@ -78,6 +79,11 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
   // Optional destination container for click-to-add and bulk-add ('' = Unsorted).
   const [locations, setLocations] = useState([]);
   const [targetLocationId, setTargetLocationId] = useState('');
+  // Keyboard cursor & multi-press rapid-add burst state.
+  const [kbdIndex, setKbdIndex] = useState(-1);
+  const [burstBadge, setBurstBadge] = useState({});
+  const gridRef = useRef(null);
+  const burstRef = useRef(new Map());
   const seq = useRef(0);
   const setsKeyRef = useRef(`${game}/${lang}`);
 
@@ -92,6 +98,7 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     setWishlistedOnly(false);
     setRookiesOnly(false);
     setSortBy('number');
+    setKbdIndex(-1);
   }
   const exitSelect = () => { setSelectMode(false); setSelected(new Set()); };
   const toggleSelected = (id) => setSelected(prev => {
@@ -297,12 +304,12 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
     return () => { cancelled = true; };
   }, [active, target, selectMode]);
 
-  const quickAddCard = async (card, e, printingOverride = null, qtyOverride = 1) => {
+  const quickAddCard = async (card, e, printingOverride = null, qtyOverride = 1, { allowConcurrent = false } = {}) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
-    if (!card?.id || addingIds.has(card.id)) return;
+    if (!card?.id || (!allowConcurrent && addingIds.has(card.id))) return;
     // If a Pokémon card only exists in one printing (e.g. Holo-only EX/SIR),
     // file it under that printing instead of 'Normal'.
     const chosenPrinting = printingOverride || (
@@ -403,6 +410,85 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
       });
     }
   };
+
+  // Multi-press rapid-add burst: rapid taps of the same finish on the same card
+  // within 240ms batch into one POST with quantity=N so nothing is dropped.
+  const queueBurstAdd = useCallback((card, chosenPrinting) => {
+    if (!card?.id) return;
+    const key = `${card.id}|${chosenPrinting}`;
+    const existing = burstRef.current.get(key);
+    const nextQty = (existing?.qty || 0) + 1;
+    if (existing?.timer) clearTimeout(existing.timer);
+    setBurstBadge(prev => ({ ...prev, [card.id]: { qty: nextQty, printing: chosenPrinting } }));
+    const timer = setTimeout(() => {
+      const entry = burstRef.current.get(key);
+      burstRef.current.delete(key);
+      if (!entry) return;
+      setBurstBadge(prev => {
+        if (!prev[card.id] || prev[card.id].printing !== chosenPrinting) return prev;
+        const copy = { ...prev };
+        delete copy[card.id];
+        return copy;
+      });
+      quickAddCard(entry.card, null, entry.printing, entry.qty, { allowConcurrent: true });
+    }, 240);
+    burstRef.current.set(key, { card, printing: chosenPrinting, qty: nextQty, timer });
+  }, [quickAddCard]);
+
+  useEffect(() => () => {
+    for (const entry of burstRef.current.values()) clearTimeout(entry.timer);
+    burstRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    if (kbdIndex >= displayRows.length) setKbdIndex(displayRows.length - 1);
+  }, [displayRows.length, kbdIndex]);
+
+  useEffect(() => {
+    if (kbdIndex < 0 || !gridRef.current) return;
+    const el = gridRef.current.children[kbdIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [kbdIndex]);
+
+  useEffect(() => {
+    if (!active || !data || displayRows.length === 0 || zoom || pickerOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const cols = viewMode === 'grid' ? measureGridColumns(gridRef.current) : 1;
+        setKbdIndex(prev => nextGridIndex(prev, e.key, displayRows.length, cols));
+        return;
+      }
+      if (e.key === 'Escape' && kbdIndex >= 0) {
+        setKbdIndex(-1);
+        return;
+      }
+      if (kbdIndex < 0 || kbdIndex >= displayRows.length) return;
+      const row = displayRows[kbdIndex];
+      if (!row?.card) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (selectMode) toggleSelected(row.card.id);
+        else setZoom(row.card);
+        return;
+      }
+      if (e.key === '-' || e.key === 'Backspace') {
+        e.preventDefault();
+        if (row.owned > 0) quickRemoveCard(row.card, null, row.finish || null);
+        return;
+      }
+      const chosenPrinting = printingForShortcutKey(e.key, data.game);
+      if (chosenPrinting) {
+        e.preventDefault();
+        queueBurstAdd(row.card, chosenPrinting);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, data, displayRows, zoom, pickerOpen, viewMode, kbdIndex, selectMode, queueBurstAdd, quickRemoveCard]);
 
   const updateSetBaseFinish = async (nextFinish) => {
     if (!data?.set?.id) return;
@@ -1040,11 +1126,30 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
             </SelectionBar>
           )}
 
+          {displayRows.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem', marginBottom: '0.6rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+              <span>Keyboard:</span>
+              <kbd style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)', color: 'var(--text-secondary)', fontFamily: 'inherit' }}>&larr;&uarr;&darr;&rarr;</kbd>
+              <span>Select</span>
+              {shortcutHintsForGame(data.game).map(h => (
+                <span key={h.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                  <kbd style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)', color: 'var(--text-secondary)', fontFamily: 'inherit' }}>{h.key}</kbd>
+                  <span>{h.label}</span>
+                </span>
+              ))}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                <kbd style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)', color: 'var(--text-secondary)', fontFamily: 'inherit' }}>-</kbd>
+                <span>Remove</span>
+              </span>
+              <span style={{ opacity: 0.75 }}>(multi-press supported)</span>
+            </div>
+          )}
+
           {displayRows.length === 0 ? (
             <div className="glass-panel" style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '2rem 1rem' }}>{t('sets.noCardsShown')}</div>
           ) : viewMode === 'list' ? (
-            <div className="glass-panel" style={{ padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-              {displayRows.map(row => {
+            <div ref={gridRef} className="glass-panel" style={{ padding: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+              {displayRows.map((row, rowIdx) => {
                 const { card, finish, owned } = row;
                 const have = owned > 0;
                 const isSelected = selectMode && selected.has(card.id);
@@ -1069,13 +1174,14 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
                     key={row.key}
                     role={selectMode ? 'button' : undefined}
                     tabIndex={selectMode ? 0 : undefined}
-                    onClick={selectMode ? () => toggleSelected(card.id) : undefined}
+                    onClick={() => { setKbdIndex(rowIdx); if (selectMode) toggleSelected(card.id); }}
                     onKeyDown={selectMode ? onActivateKey(() => toggleSelected(card.id)) : undefined}
                     style={{
                       display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap',
                       padding: '0.45rem 0.6rem', borderRadius: '8px',
                       background: isSelected ? 'rgba(239, 68, 68, 0.14)' : 'var(--bg-secondary)',
-                      border: `1px solid ${isSelected ? 'var(--accent-red)' : 'var(--border-subtle)'}`,
+                      border: `1px solid ${isSelected ? 'var(--accent-red)' : (kbdIndex === rowIdx ? 'var(--accent-yellow)' : 'var(--border-subtle)')}`,
+                      boxShadow: kbdIndex === rowIdx && !isSelected ? '0 0 0 1px var(--accent-yellow)' : undefined,
                       cursor: selectMode ? 'pointer' : 'default',
                     }}
                   >
@@ -1191,25 +1297,41 @@ function SetCompletion({ active = true, focusSet, statsTrigger, onAddSuccess, sh
               })}
             </div>
           ) : (
-            <div className="card-grid">
-              {displayRows.map(row => {
+            <div ref={gridRef} className="card-grid">
+              {displayRows.map((row, rowIdx) => {
                 const { card, finish, owned, isBase } = row;
                 const isSplitExtra = variantView && !isBase && finish;
                 const done = isSplitExtra ? owned > 0 : isComplete(card, variantView);
                 const have = owned > 0;
                 const isSelected = selectMode && selected.has(card.id);
+                const isKbdFocused = kbdIndex === rowIdx;
+                const burst = burstBadge[card.id];
                 const activeFinish = finish || (baseFinish !== 'Normal' ? baseFinish : null);
                 const foilClass = have && activeFinish && activeFinish !== 'Normal' ? getFoilOverlayClass(activeFinish, data.game) : null;
                 const finishBadge = isSplitExtra ? getPrintingBadgeLabel(finish, t, data.game) : '';
-                const activate = () => (selectMode ? toggleSelected(card.id) : setZoom(card));
+                const activate = () => { setKbdIndex(rowIdx); if (selectMode) toggleSelected(card.id); else setZoom(card); };
                 return (
                   <div key={row.key} className="tcg-card" role="button" tabIndex={0} onClick={activate} onKeyDown={onActivateKey(activate)}
                     aria-pressed={selectMode ? isSelected : undefined} title={`${displayName(card)} #${card.number}${finishBadge ? ` (${finishBadge})` : ''}`}>
-                    <div className="tcg-card-inner" style={{ ...(done ? {} : { borderStyle: 'dashed' }), ...(isSelected ? { outline: '3px solid var(--accent-red)', outlineOffset: '2px' } : {}) }}>
+                    <div className="tcg-card-inner" style={{
+                      ...(done ? {} : { borderStyle: 'dashed' }),
+                      ...(isSelected ? { outline: '3px solid var(--accent-red)', outlineOffset: '2px' } : {}),
+                      ...(isKbdFocused && !isSelected ? { outline: '3px solid var(--accent-yellow)', outlineOffset: '2px', boxShadow: '0 0 16px rgba(250,204,21,0.35)' } : {}),
+                    }}>
                       <CardImage card={card} game={data.game} className="tcg-card-image" loading="lazy" draggable={false}
                         style={have ? undefined : { filter: 'grayscale(1)', opacity: 0.4 }} />
                       {foilClass && <div className={foilClass} />}
                       {have && <div className="tcg-card-quantity-tag">x{owned}</div>}
+                      {burst && (
+                        <div style={{
+                          position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', zIndex: 25,
+                          background: 'rgba(0,0,0,0.88)', color: 'var(--accent-yellow)', border: '1.5px solid var(--accent-yellow)',
+                          padding: '0.25rem 0.6rem', borderRadius: '999px', fontSize: '0.78rem', fontWeight: 900,
+                          whiteSpace: 'nowrap', pointerEvents: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                        }}>
+                          +{burst.qty} {printingLabel(t, burst.printing, data.game)}
+                        </div>
+                      )}
                       {finishBadge && (
                         <div style={{
                           position: 'absolute', top: '6px', left: '6px', zIndex: 6,

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Search, Plus, X, ShieldAlert, Check, MousePointerClick, Zap, Undo2, Maximize2 } from 'lucide-react';
 import Price from './Price';
 import { resolveCardPrice } from '../utils/resolveCardPrice';
@@ -23,6 +23,7 @@ import { parseRapidNumbers, isExactCollectorNumber } from '../utils/rapidNumbers
 import { LatestRequest, isAbortError } from '../utils/request';
 import SelectionBar, { BarDivider } from './SelectionBar';
 import PreconMatches from './PreconMatches';
+import { isEditableTarget, printingForShortcutKey, shortcutHintsForGame, measureGridColumns, nextGridIndex } from '../utils/cardShortcuts';
 
 // Search failures worth explaining in-page rather than only as a toast. `keyHint`
 // marks the ones a user API key actually fixes; an upstream 5xx does not. Title
@@ -83,6 +84,11 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
   // Optional destination container for single, rapid, and bulk adds ('' = Unsorted).
   const [locations, setLocations] = useState([]);
   const [targetLocationId, setTargetLocationId] = useState('');
+  // Keyboard cursor & multi-press rapid-add burst state.
+  const [kbdIndex, setKbdIndex] = useState(-1);
+  const [burstBadge, setBurstBadge] = useState({});
+  const gridRef = useRef(null);
+  const burstRef = useRef(new Map());
 
   // Set-code autocomplete, sourced from the sets already cached in the DB.
   const [knownSets, setKnownSets] = useState([]);
@@ -397,15 +403,17 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
   // One card straight into the collection, no drawer. Unstacked, like every
   // other add path, so a quantity of 5 becomes 5 individually placeable rows
   // instead of one row stuck showing "x5"; undo removes every id it returns.
-  const addCardNow = async (card) => {
+  const addCardNow = async (card, { printingOverride = null, qtyOverride = null } = {}) => {
+    const qty = qtyOverride != null ? qtyOverride : (parseInt(quantity, 10) || 1);
+    const chosenPrinting = printingOverride || printing;
     const response = await fetch('/api/collection', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         card_id: card.id,
-        quantity: parseInt(quantity, 10) || 1,
+        quantity: qty,
         condition,
-        printing,
+        printing: chosenPrinting,
         language,
         purchase_price: parseFloat(purchasePrice) || 0,
         game,
@@ -416,6 +424,95 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
     if (!response.ok) throw new Error(apiErrorText(t, data, 'search.errAddCard'));
     return data;
   };
+
+  // Multi-press keyboard add in Search results: rapid taps of Space / R / H
+  // within 240ms batch into one POST with quantity=N.
+  const queueKbdAdd = useCallback((card, chosenPrinting) => {
+    if (!card?.id) return;
+    const key = `${card.id}|${chosenPrinting}`;
+    const existing = burstRef.current.get(key);
+    const nextQty = (existing?.qty || 0) + 1;
+    if (existing?.timer) clearTimeout(existing.timer);
+    setBurstBadge(prev => ({ ...prev, [card.id]: { qty: nextQty, printing: chosenPrinting } }));
+    const timer = setTimeout(async () => {
+      const entry = burstRef.current.get(key);
+      burstRef.current.delete(key);
+      if (!entry) return;
+      setBurstBadge(prev => {
+        if (!prev[card.id] || prev[card.id].printing !== chosenPrinting) return prev;
+        const copy = { ...prev };
+        delete copy[card.id];
+        return copy;
+      });
+      try {
+        const added = await addCardNow(entry.card, { printingOverride: entry.printing, qtyOverride: entry.qty });
+        const place = added.placement?.label || null;
+        const qtyPrefix = entry.qty > 1 ? `${entry.qty}× ` : '';
+        const finishText = printingLabel(t, entry.printing, entry.card.game || game);
+        const unplacedNote = effectiveLocationId && added.unplaced > 0 ? ` (${added.unplaced} in Unsorted)` : '';
+        showToast(
+          place
+            ? `Added ${qtyPrefix}${displayName(entry.card)} (${finishText}) → ${place}${unplacedNote}`
+            : `Added ${qtyPrefix}${displayName(entry.card)} (${finishText})${unplacedNote}`
+        );
+        setCards(prev => prev.map(c => (c.id === entry.card.id ? { ...c, owned_qty: (c.owned_qty || 0) + entry.qty } : c)));
+        onAddSuccess();
+      } catch (err) {
+        showToast(err.message || t('search.errAddCard'));
+      }
+    }, 240);
+    burstRef.current.set(key, { card, printing: chosenPrinting, qty: nextQty, timer });
+  }, [addCardNow, effectiveLocationId, game, onAddSuccess, showToast, t]);
+
+  useEffect(() => () => {
+    for (const entry of burstRef.current.values()) clearTimeout(entry.timer);
+    burstRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    if (kbdIndex >= filteredAndSortedCards.length) setKbdIndex(filteredAndSortedCards.length - 1);
+  }, [filteredAndSortedCards.length, kbdIndex]);
+
+  useEffect(() => {
+    if (kbdIndex < 0 || !gridRef.current) return;
+    const el = gridRef.current.children[kbdIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [kbdIndex]);
+
+  useEffect(() => {
+    if (filteredAndSortedCards.length === 0 || isDrawerOpen || isFullScreen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const cols = measureGridColumns(gridRef.current);
+        setKbdIndex(prev => nextGridIndex(prev, e.key, filteredAndSortedCards.length, cols));
+        return;
+      }
+      if (e.key === 'Escape' && kbdIndex >= 0) {
+        setKbdIndex(-1);
+        return;
+      }
+      if (kbdIndex < 0 || kbdIndex >= filteredAndSortedCards.length) return;
+      const card = filteredAndSortedCards[kbdIndex];
+      if (!card) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (selectMode) selectAt(card.id, filteredAndSortedCards.map(c => c.id), e.shiftKey);
+        else openQuickAdd(card);
+        return;
+      }
+      const chosenPrinting = printingForShortcutKey(e.key, card.game || game);
+      if (chosenPrinting) {
+        e.preventDefault();
+        queueKbdAdd(card, chosenPrinting);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [filteredAndSortedCards, isDrawerOpen, isFullScreen, kbdIndex, selectMode, game, queueKbdAdd, selectAt]);
 
   // Enter in the rapid field: look up one number, a comma-separated list, or
   // ranges (e.g. "1-22, 45") in the pinned set and add them. Single unambiguous
@@ -1050,10 +1147,46 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
 
       {/* Search Results Grid */}
       {cards.length > 0 && filteredAndSortedCards.length > 0 && (
-        <div className="card-grid" aria-busy={loading} style={loading ? { opacity: 0.55, transition: 'opacity 0.15s' } : undefined}>
-          {filteredAndSortedCards.map((card) => {
+        <>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.6rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
+              <span>Keyboard:</span>
+              <kbd style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)', color: 'var(--text-secondary)', fontFamily: 'inherit' }}>&larr;&uarr;&darr;&rarr;</kbd>
+              <span>Select</span>
+              {shortcutHintsForGame(game).map(h => (
+                <span key={h.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                  <kbd style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)', color: 'var(--text-secondary)', fontFamily: 'inherit' }}>{h.key}</kbd>
+                  <span>{h.label}</span>
+                </span>
+              ))}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                <kbd style={{ padding: '1px 5px', borderRadius: '4px', background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)', color: 'var(--text-secondary)', fontFamily: 'inherit' }}>Enter</kbd>
+                <span>Details</span>
+              </span>
+              <span style={{ opacity: 0.75 }}>(multi-press supported)</span>
+            </div>
+            {matchingLocations.length > 0 && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-secondary)' }}>
+                <span>Add to:</span>
+                <select
+                  className="select-control"
+                  aria-label="Destination container"
+                  value={effectiveLocationId ?? ''}
+                  onChange={(e) => setTargetLocationId(e.target.value)}
+                  style={{ fontSize: '0.72rem', padding: '0.2rem 0.45rem', width: 'auto', maxWidth: '190px' }}
+                >
+                  <option value="">Unsorted</option>
+                  {matchingLocations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+          <div ref={gridRef} className="card-grid" aria-busy={loading} style={loading ? { opacity: 0.55, transition: 'opacity 0.15s' } : undefined}>
+          {filteredAndSortedCards.map((card, cardIdx) => {
             const glowClass = (card.types && card.types[0]) ? `type-glow-${card.types[0].toLowerCase()}` : 'type-glow-normal';
             const isSelected = selectedIds.has(card.id);
+            const isKbdFocused = kbdIndex === cardIdx;
+            const burst = burstBadge[card.id];
             return (
               <div
                 key={card.id}
@@ -1062,11 +1195,28 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
                 role="button"
                 tabIndex={0}
                 aria-pressed={selectMode ? isSelected : undefined}
-                onClick={(e) => handleCardClick(card, e)}
-                onKeyDown={onActivateKey((e) => handleCardClick(card, e))}
+                onClick={(e) => { setKbdIndex(cardIdx); handleCardClick(card, e); }}
+                onKeyDown={onActivateKey((e) => { setKbdIndex(cardIdx); handleCardClick(card, e); })}
                 {...pressHandlers(card.id)}
               >
-                <div className={`tcg-card-inner ${glowClass}`} style={isSelected ? { outline: '3px solid var(--accent-red)', outlineOffset: '2px' } : undefined}>
+                <div
+                  className={`tcg-card-inner ${glowClass}`}
+                  style={
+                    isSelected
+                      ? { outline: '3px solid var(--accent-red)', outlineOffset: '2px' }
+                      : (isKbdFocused ? { outline: '3px solid var(--accent-yellow)', outlineOffset: '2px', boxShadow: '0 0 16px rgba(250,204,21,0.35)' } : undefined)
+                  }
+                >
+                  {burst && (
+                    <div style={{
+                      position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', zIndex: 25,
+                      background: 'rgba(0,0,0,0.88)', color: 'var(--accent-yellow)', border: '1.5px solid var(--accent-yellow)',
+                      padding: '0.25rem 0.6rem', borderRadius: '999px', fontSize: '0.78rem', fontWeight: 900,
+                      whiteSpace: 'nowrap', pointerEvents: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                    }}>
+                      +{burst.qty} {printingLabel(t, burst.printing, card.game || game)}
+                    </div>
+                  )}
                   {/* Same check bubble the collection uses for selection. */}
                   {selectMode && (
                     <div style={{ position: 'absolute', top: '6px', right: '6px', zIndex: 20, width: '22px', height: '22px', borderRadius: '50%', background: isSelected ? 'var(--accent-red)' : 'rgba(0,0,0,0.6)', border: '2px solid #fff', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-strong)', fontSize: '0.8rem', fontWeight: 900 }}>{isSelected ? '✓' : ''}</div>
@@ -1113,7 +1263,8 @@ function CardSearch({ onAddSuccess, onDataChanged, showToast, setActiveTab }) {
               </div>
             );
           })}
-        </div>
+          </div>
+        </>
       )}
 
       {/* Load More */}
