@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Image as ImageIcon, ArrowUpRight, Star, Eye, Layers, Inbox } from 'lucide-react';
 import CompartmentView, { FocusedCardInfo } from '../CompartmentView';
 import SlotExplodeModal from './SlotExplodeModal';
@@ -164,18 +164,91 @@ export default function BinderViewPanel({
   const [setCatalogs, setSetCatalogs] = useState({}); // set_id -> cards[]
   const prevPageRef = useRef(activePageIndex);
   const prevLocRef = useRef(selectedLoc?.id);
-  const [turnAnim, setTurnAnim] = useState(null); // { dir: 'next' | 'prev', id: number }
+  const leftLeafRef = useRef(null);
+  const rightLeafRef = useRef(null);
+  const mobileLeafRef = useRef(null);
 
+  // Preload card images for the immediately adjacent spread/pages so turning a
+  // page never flashes blank images while they download.
   useEffect(() => {
-    if (prevLocRef.current === selectedLoc?.id && prevPageRef.current !== activePageIndex) {
-      const dir = activePageIndex > prevPageRef.current ? 'next' : 'prev';
-      setTurnAnim({ dir, id: Date.now() });
-    } else if (prevLocRef.current !== selectedLoc?.id) {
-      setTurnAnim(null);
+    if (!compartments || compartments.length <= 1) return;
+    const clamped = Math.min(activePageIndex, compartments.length - 1);
+    const neighborIdxs = isMobile
+      ? [clamped - 1, clamped + 1]
+      : [clamped - 2, clamped - 1, clamped + 1, clamped + 2];
+    const seen = new Set();
+    for (const idx of neighborIdxs) {
+      const comp = compartments[idx];
+      if (!comp) continue;
+      for (const c of (cardsByCompartment.get(comp.id) || [])) {
+        if (c?.image_url && !seen.has(c.image_url)) {
+          seen.add(c.image_url);
+          const img = new Image();
+          img.src = c.image_url;
+        }
+      }
     }
+  }, [activePageIndex, compartments, cardsByCompartment, isMobile]);
+
+  // Run the page-turn animation via Web Animations API inside useLayoutEffect
+  // (BEFORE browser paint) so there is zero 1-frame flat flash and rapid
+  // arrow-key presses cancel/blend cleanly without extra React re-renders.
+  useLayoutEffect(() => {
+    const sameLoc = prevLocRef.current === selectedLoc?.id;
+    const prevIdx = prevPageRef.current;
     prevPageRef.current = activePageIndex;
     prevLocRef.current = selectedLoc?.id;
-  }, [activePageIndex, selectedLoc?.id]);
+
+    if (!sameLoc || prevIdx === activePageIndex) return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+    const dir = activePageIndex > prevIdx ? 'next' : 'prev';
+    if (isMobile) {
+      const el = mobileLeafRef.current;
+      if (!el || typeof el.animate !== 'function') return;
+      el.getAnimations().forEach(a => a.cancel());
+      el.animate(
+        [
+          { transform: `translateX(${dir === 'next' ? '26px' : '-26px'})`, opacity: 0.55 },
+          { transform: 'translateX(0px)', opacity: 1 },
+        ],
+        { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+      return;
+    }
+
+    const turningEl = dir === 'next' ? rightLeafRef.current : leftLeafRef.current;
+    const settledEl = dir === 'next' ? leftLeafRef.current : rightLeafRef.current;
+    if (turningEl && typeof turningEl.animate === 'function') {
+      turningEl.getAnimations().forEach(a => a.cancel());
+      turningEl.style.transformOrigin = dir === 'next' ? 'left center' : 'right center';
+      turningEl.animate(
+        [
+          {
+            transform: `perspective(1800px) rotateY(${dir === 'next' ? '-22deg' : '22deg'})`,
+            opacity: 0.6,
+            filter: 'brightness(0.82)',
+          },
+          {
+            transform: 'perspective(1800px) rotateY(0deg)',
+            opacity: 1,
+            filter: 'brightness(1)',
+          },
+        ],
+        { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+    }
+    if (settledEl && typeof settledEl.animate === 'function') {
+      settledEl.getAnimations().forEach(a => a.cancel());
+      settledEl.animate(
+        [
+          { opacity: 0.72 },
+          { opacity: 1 },
+        ],
+        { duration: 200, easing: 'ease-out' }
+      );
+    }
+  }, [activePageIndex, selectedLoc?.id, isMobile]);
 
   const fixedRanges = useMemo(() => parseFixedSlotRanges(selectedLoc?.fixed_slots), [selectedLoc?.fixed_slots]);
   const fixedSetIdsKey = fixedRanges ? fixedRanges.map(r => r.set_id).join(',') : '';
@@ -359,12 +432,12 @@ export default function BinderViewPanel({
         className="binder-page-container"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        style={{ touchAction: 'pan-y', perspective: '1600px' }}
+        style={{ touchAction: 'pan-y' }}
       >
         <div
-          className={`binder-page-left ${turnAnim ? (turnAnim.dir === 'next' ? 'binder-mobile-next' : 'binder-mobile-prev') : ''}`}
-          onAnimationEnd={() => setTurnAnim(null)}
-          style={{ width: '100%' }}
+          ref={mobileLeafRef}
+          className="binder-page-left"
+          style={{ width: '100%', willChange: 'transform, opacity' }}
         >
           <CompartmentView {...pageProps(activePage, targetIdx)} locationType={selectedLoc.type} />
         </div>
@@ -383,18 +456,20 @@ export default function BinderViewPanel({
         className="binder-page-container"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        style={{ touchAction: 'pan-y', perspective: '1800px' }}
+        style={{ touchAction: 'pan-y' }}
       >
         <div
-          className={`binder-page-left ${turnAnim?.dir === 'prev' ? 'binder-leaf-from-spine-left' : ''}`}
-          onAnimationEnd={() => setTurnAnim(null)}
+          ref={leftLeafRef}
+          className="binder-page-left"
+          style={{ backfaceVisibility: 'hidden', willChange: 'transform, opacity' }}
         >
           {left && <CompartmentView {...pageProps(left, leftIdx)} locationType={selectedLoc.type} />}
         </div>
         <div className="binder-spine" />
         <div
-          className={`binder-page-right ${turnAnim?.dir === 'next' ? 'binder-leaf-from-spine-right' : ''}`}
-          onAnimationEnd={() => setTurnAnim(null)}
+          ref={rightLeafRef}
+          className="binder-page-right"
+          style={{ backfaceVisibility: 'hidden', willChange: 'transform, opacity' }}
         >
           {right && <CompartmentView {...pageProps(right, rightIdx)} locationType={selectedLoc.type} />}
         </div>
