@@ -164,6 +164,29 @@ export default function ScanSettingsPanel({ settings, camera, onScanLanguage, au
         <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>{t('scan.finishHint')}</span>
       </div>
 
+      {Array.isArray(settings.matchingLocations) && settings.matchingLocations.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+          <label htmlFor="scan-location" style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+            Destination Container
+          </label>
+          <select
+            id="scan-location"
+            className="select-control"
+            value={settings.effectiveLocationId ?? ''}
+            onChange={(e) => settings.setScanLocationId(e.target.value)}
+            style={{ fontSize: '0.8rem' }}
+          >
+            <option value="">Unsorted (no container)</option>
+            {settings.matchingLocations.map(l => (
+              <option key={l.id} value={l.id}>{l.name}</option>
+            ))}
+          </select>
+          <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>
+            Scanned cards will auto-file into this container (extras stay in Unsorted).
+          </span>
+        </div>
+      )}
+
       <SetFilter settings={settings} />
       {/* Live outline of what the detector currently sees. On by default:
           it turns aiming into a feedback loop, and it is the only way a bad

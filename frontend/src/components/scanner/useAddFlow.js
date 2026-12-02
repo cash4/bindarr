@@ -15,11 +15,13 @@ import { rankByScore, resolveScanPrinting } from './scanDecision';
 // ensureCamera() reopens the camera if it is not running; setScanMatches and
 // setShowAllMatches drive the match picker, which the add drawer can return to.
 export function useAddFlow({
-  t, showToast, onAddSuccess, signal, scanGame, scanLang, scanPrinting = '',
+  t, showToast, onAddSuccess, signal, scanGame, scanLang, scanPrinting = '', targetLocationId = null,
   setRecentScans, setScanMatches, setShowAllMatches,
   lastScanImgRef, lastScanCroppedRef, lastAddedIdRef, resolvedDupIdRef,
   rearm, ensureCamera,
 }) {
+  const targetLocationIdRef = useRef(targetLocationId);
+  targetLocationIdRef.current = targetLocationId;
   // Drawer states
   const [selectedCard, setSelectedCard] = useState(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -136,7 +138,7 @@ export function useAddFlow({
           // Normal), not necessarily the Holofoil finish just chosen above —
           // resolve against the printing actually being recorded.
           purchase_price: resolveCardPrice(card, autoPrinting),
-          location_id: null
+          location_id: targetLocationIdRef.current || null
         })
       });
 
@@ -163,7 +165,7 @@ export function useAddFlow({
         setRecentScans(prev => [{
           ...card, card_id: card.id, placementLabel, entry_id: data.id, member_ids: data.ids,
           quantity: qty, condition: autoCondition, printing: autoPrinting,
-          language: autoLanguage, purchase_price: resolveCardPrice(card, autoPrinting), location_id: null,
+          language: autoLanguage, purchase_price: resolveCardPrice(card, autoPrinting), location_id: targetLocationIdRef.current || null,
         }, ...prev].slice(0, 10));
 
         // Brief confetti blast for ultra-rares
@@ -317,7 +319,7 @@ export function useAddFlow({
           printing,
           language,
           purchase_price: parseFloat(purchasePrice) || 0,
-          location_id: null
+          location_id: targetLocationIdRef.current || null
         })
       });
 
@@ -338,7 +340,7 @@ export function useAddFlow({
         setRecentScans(prev => [{
           ...selectedCard, card_id: selectedCard.id, placementLabel, entry_id: data.id, member_ids: data.ids,
           quantity: parseInt(quantity, 10), condition, printing, language,
-          purchase_price: parseFloat(purchasePrice) || 0, location_id: null,
+          purchase_price: parseFloat(purchasePrice) || 0, location_id: targetLocationIdRef.current || null,
         }, ...prev].slice(0, 10));
 
         const rarity = (selectedCard.rarity || '').toLowerCase();

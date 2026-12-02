@@ -286,6 +286,99 @@ export default function RemoteScannerPanel({ onClose }) {
         </div>
       </div>
 
+      {/* Always-visible Active Scan Context Banner on Remote Control */}
+      {connected && (() => {
+        const pillStyle = {
+          display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+          padding: '0.15rem 0.5rem', borderRadius: '999px',
+          background: 'rgba(255,255,255,0.07)', border: '1px solid var(--border-glass)',
+          fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-primary)',
+        };
+        if (mode === 'sports') {
+          return (
+            <button
+              type="button"
+              onClick={() => setShowSettings((v) => !v)}
+              title="Click to adjust phone scanner settings"
+              style={{
+                width: '100%', padding: '0.45rem 0.75rem', cursor: 'pointer', textAlign: 'left',
+                borderRadius: '8px', background: 'rgba(0,0,0,0.22)', border: '1px solid var(--border-glass)',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <span style={{ ...pillStyle, background: 'rgba(239,68,68,0.18)', borderColor: 'rgba(239,68,68,0.4)', color: '#fff' }}>
+                  {remoteState.scanSport || 'Sports'}
+                </span>
+                <span style={pillStyle}>
+                  Mode: {remoteState.captureMode === 'stack' ? 'Stack' : 'Front'}
+                </span>
+                <span style={{ ...pillStyle, color: remoteState.autoAdd ? '#4ade80' : 'var(--text-muted)' }}>
+                  Auto-Add: {remoteState.autoAdd ? 'ON' : 'OFF'}
+                </span>
+                {remoteState.standMode && (
+                  <span style={{ ...pillStyle, color: '#fbbf24' }}>Stand Mode</span>
+                )}
+              </div>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                <Settings size={12} /> {showSettings ? 'Hide Settings' : 'Settings'}
+              </span>
+            </button>
+          );
+        }
+        const activeGameLabel = (remoteState.games || []).find((g) => g.value === remoteState.scanGame)?.label
+          || (remoteState.scanGame || 'TCG').toUpperCase();
+        const setCodes = remoteState.scanSetCodes || [];
+        const singleSet = setCodes.length === 1
+          ? (remoteState.sets || []).find((s) => s.code === setCodes[0])
+          : null;
+        const setSummary = setCodes.length === 0
+          ? 'All sets'
+          : (setCodes.length === 1 ? (singleSet?.name || setCodes[0].toUpperCase()) : `${setCodes.length} sets`);
+        const finishSummary = remoteState.scanPrinting
+          ? ((remoteState.printings || []).find((p) => p.value === remoteState.scanPrinting)?.label || remoteState.scanPrinting)
+          : 'Auto';
+        const containerSummary = remoteState.scanLocationName || 'Unsorted';
+        return (
+          <button
+            type="button"
+            onClick={() => setShowSettings((v) => !v)}
+            title="Click to adjust phone scanner settings"
+            style={{
+              width: '100%', padding: '0.45rem 0.75rem', cursor: 'pointer', textAlign: 'left',
+              borderRadius: '8px', background: 'rgba(0,0,0,0.22)', border: '1px solid var(--border-glass)',
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+              <span style={{ ...pillStyle, background: 'rgba(239,68,68,0.18)', borderColor: 'rgba(239,68,68,0.4)', color: '#fff' }}>
+                {activeGameLabel}
+              </span>
+              <span style={pillStyle}>Set: {setSummary}</span>
+              <span style={pillStyle}>Finish: {finishSummary}</span>
+              <span style={{
+                ...pillStyle,
+                ...(remoteState.scanLocationName ? { background: 'rgba(168,85,247,0.18)', borderColor: 'rgba(168,85,247,0.45)', color: '#d8b4fe' } : {}),
+              }}>
+                Container: {containerSummary}
+              </span>
+              <span style={{ ...pillStyle, color: remoteState.autoAdd ? '#4ade80' : 'var(--text-muted)' }}>
+                Auto-Add: {remoteState.autoAdd ? 'ON' : 'OFF'}
+              </span>
+              <span style={{ ...pillStyle, color: remoteState.aiFallback !== false ? '#60a5fa' : 'var(--text-muted)' }}>
+                AI Fallback: {remoteState.aiFallback !== false ? 'ON' : 'OFF'}
+              </span>
+              {remoteState.standMode && (
+                <span style={{ ...pillStyle, color: '#fbbf24' }}>Stand Mode</span>
+              )}
+            </div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+              <Settings size={12} /> {showSettings ? 'Hide Settings' : 'Settings'}
+            </span>
+          </button>
+        );
+      })()}
+
       {/* Collapsible Remote Settings Panel */}
       {connected && showSettings && (
         <div style={{
@@ -320,6 +413,20 @@ export default function RemoteScannerPanel({ onClose }) {
                     {SCAN_PROFILES.map((p, idx) => <option key={p.label} value={idx}>{p.label}</option>)}
                   </select>
                 </label>
+                {Array.isArray(remoteState.locations) && remoteState.locations.length > 0 && (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <span style={{ color: 'var(--text-secondary)', fontSize: '0.74rem' }}>Container</span>
+                    <select
+                      className="select-control"
+                      style={{ width: 'auto', maxWidth: '210px', fontSize: '0.78rem', padding: '0.28rem 0.5rem' }}
+                      value={remoteState.scanLocationId ?? ''}
+                      onChange={(e) => setSetting('locationId', e.target.value)}
+                    >
+                      <option value="">Unsorted</option>
+                      {remoteState.locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                    </select>
+                  </label>
+                )}
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
                   <input type="checkbox" checked={!!remoteState.autoAdd} onChange={(e) => setSetting('autoAdd', e.target.checked)} />
                   <span>Auto-Add</span>

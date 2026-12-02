@@ -17,6 +17,7 @@ import { sanitizeScanPrinting } from './scanDecision';
 
 const setsKey = (game, lang) => (lang === 'en' ? `scanner_set_${game}` : `scanner_set_${game}_${lang}`);
 const printingKey = (game) => `scanner_printing_${game}`;
+const locationKey = (game) => `scanner_location_${game}`;
 
 export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
   const [showDetectOutline, setShowDetectOutlineState] = useState(() => localStorage.getItem('scan_outline') !== '0');
@@ -96,10 +97,39 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
     if (clean) localStorage.setItem(printingKey(scanGame), clean);
     else localStorage.removeItem(printingKey(scanGame));
   };
+  // Destination container for scanned cards ('' = Unsorted), remembered per game.
+  const [locations, setLocations] = useState([]);
+  const [scanLocationId, setScanLocationIdState] = useState(() => {
+    const savedGame = localStorage.getItem('scanner_game');
+    const g = (savedGame && isGameEnabled(savedGame)) ? savedGame : (defaultGame() || 'pokemon');
+    return localStorage.getItem(locationKey(g)) || '';
+  });
+  const setScanLocationId = (value) => {
+    const clean = value ? String(value) : '';
+    setScanLocationIdState(clean);
+    if (clean) localStorage.setItem(locationKey(scanGame), clean);
+    else localStorage.removeItem(locationKey(scanGame));
+  };
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/locations')
+      .then(r => (r.ok ? r.json() : []))
+      .then(list => { if (!cancelled && Array.isArray(list)) setLocations(list); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [showScanSettings, scanGame]);
+  const matchingLocations = locations.filter(l => !l.game || l.game === 'all' || l.game === scanGame);
+  const activeLocationObj = scanLocationId
+    ? matchingLocations.find(l => String(l.id) === String(scanLocationId)) || null
+    : null;
+  const effectiveLocationId = activeLocationObj ? Number(activeLocationObj.id) : null;
+  const activeLocationName = activeLocationObj ? activeLocationObj.name : null;
+
   const setScanGame = (g) => {
     setScanGameState(g);
     localStorage.setItem('scanner_game', g);
     setScanPrintingState(sanitizeScanPrinting(localStorage.getItem(printingKey(g)), getPrintings(g)));
+    setScanLocationIdState(localStorage.getItem(locationKey(g)) || '');
     if (!isLanguageSupported(g, scanLang)) {
       setScanLang('en');
       onScanLanguageReset(langName('en'));
@@ -235,6 +265,7 @@ export function useScanSettings({ onScanLanguageReset, onCatalogSwitch }) {
     showScanSettings, setShowScanSettings, minFill, setMinFill, minSteady, setMinSteady,
     scanDetail, setScanDetail, profile,
     scanGame, setScanGame, scanLang, setScanLang, scanPrinting, setScanPrinting,
+    locations, matchingLocations, scanLocationId, setScanLocationId, effectiveLocationId, activeLocationName,
     scanSetCodes, persistSets, scanSetParam, setInput, setSetInput, scanSets,
     onlyBuiltSets, setOnlyBuiltSets, setScanCode, toggleCode, toggleSetFamily,
     scanBuiltLangs, showLocalHint, dismissLocalHint, treeSets, selectedSetCount,

@@ -307,6 +307,7 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
   // duplicate prompt.
   const flow = useAddFlow({
     t, showToast, onAddSuccess, signal, scanGame, scanLang, scanPrinting,
+    targetLocationId: settings.effectiveLocationId,
     setRecentScans, setScanMatches, setShowAllMatches,
     lastScanImgRef, lastScanCroppedRef, lastAddedIdRef, resolvedDupIdRef,
     rearm,
@@ -1178,6 +1179,9 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
       mode: 'tcg',
       scanGame,
       scanPrinting,
+      scanLocationId: settings.effectiveLocationId,
+      scanLocationName: settings.activeLocationName,
+      locations: settings.matchingLocations.map((l) => ({ id: l.id, name: l.name })),
       scanSetCodes: settings.scanSetCodes,
       autoAdd,
       autoAddDuplicates: settings.autoAddDuplicates,
@@ -1299,6 +1303,7 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
           const { key, value } = cmd.payload || {};
           if (key === 'game' && typeof value === 'string') settings.setScanGame(value);
           else if (key === 'printing') setScanPrinting(value || '');
+          else if (key === 'locationId') settings.setScanLocationId(value ? String(value) : '');
           else if (key === 'toggleSet' && typeof value === 'string') settings.toggleCode(value);
           else if (key === 'clearSets') settings.persistSets([]);
           else if (key === 'autoAdd') settings.setAutoAdd(!!value);
@@ -1376,6 +1381,12 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
               </span>
               <span style={pillStyle}>
                 Finish: {finishSummary}
+              </span>
+              <span style={{
+                ...pillStyle,
+                ...(settings.activeLocationName ? { background: 'rgba(168,85,247,0.18)', borderColor: 'rgba(168,85,247,0.45)', color: '#d8b4fe' } : {}),
+              }}>
+                Container: {settings.activeLocationName || 'Unsorted'}
               </span>
               {scanLang !== 'en' && (
                 <span style={pillStyle}>{langName(scanLang)}</span>
