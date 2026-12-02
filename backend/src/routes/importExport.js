@@ -6,7 +6,7 @@ const { wantCards } = require('../utils/defaultWishlist');
 const scryfallApi = require('../scryfallApi');
 const { generateExportCSV } = require('../utils/csvExporters');
 const { resolveCardPrice } = require('../utils/priceHelpers');
-const { isBinderType, rebalanceCompartment, applyEvictionAndTask } = require('../utils/compartmentSort');
+const { isBinderType, rebalanceCompartments, applyEvictionAndTask } = require('../utils/compartmentSort');
 const { defaultCompartmentPlan, placeCopies } = require('../utils/collectionHelpers');
 const cardApi = require('../utils/cardApi');
 const games = require('../utils/games');
@@ -726,9 +726,7 @@ router.post('/import', importLimiter, async (req, res) => {
           }
         }
         if (plan) {
-          for (const compId of plan.touched()) {
-            await rebalanceCompartment(db, compId);
-          }
+          await rebalanceCompartments(db, plan.touched());
         }
       }
     });
