@@ -3,6 +3,7 @@
 // CameraScanner unchanged; the guide box's angle and scale, which the component
 // holds, are passed in.
 import { isNative } from '../../apiBase';
+import { isScreenFlipped } from '../../utils/flipScreen';
 import { getPerspectiveTransform, warpPerspective } from '../../../../shared/imgproc.mjs';
 import { CROP_PAD, EMBED_SIZE } from './scanConstants';
 
@@ -21,7 +22,12 @@ export function videoOrientation(video, videoRect) {
   const isRotated = isMobile && ((streamRatio > 1.0 && visualRatio < 1.0) || (streamRatio < 1.0 && visualRatio > 1.0));
   const outW = isRotated ? videoHeight : videoWidth;
   const outH = isRotated ? videoWidth : videoHeight;
+  const flipped = isScreenFlipped();
   const draw = (ctx) => {
+    if (flipped) {
+      ctx.translate(outW, outH);
+      ctx.rotate(Math.PI);
+    }
     if (isRotated) {
       ctx.translate(outW / 2, outH / 2);
       ctx.rotate(90 * Math.PI / 180);

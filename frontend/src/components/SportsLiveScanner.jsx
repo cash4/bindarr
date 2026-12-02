@@ -5,6 +5,7 @@ import {
   Pause, Play, Trash2, Plus, Wifi,
 } from 'lucide-react';
 import { useT } from '../utils/i18n';
+import { isScreenFlipped, toggleScreenFlip, SCREEN_FLIP_EVENT } from '../utils/flipScreen';
 import { onActivateKey } from '../utils/a11y';
 import { nextCamera } from '../utils/cameraPick';
 import { sendJson } from '../utils/request';
@@ -73,6 +74,12 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
   const [savingReview, setSavingReview] = useState(false);
   const [recent, setRecent] = useState([]);
   const [cardsightUsage, setCardsightUsage] = useState(() => status?.cardsight_usage || null);
+  const [screenFlipped, setScreenFlippedState] = useState(() => isScreenFlipped());
+  useEffect(() => {
+    const onFlip = (e) => setScreenFlippedState(!!e.detail);
+    window.addEventListener(SCREEN_FLIP_EVENT, onFlip);
+    return () => window.removeEventListener(SCREEN_FLIP_EVENT, onFlip);
+  }, []);
   useEffect(() => {
     if (status?.cardsight_usage) setCardsightUsage(status.cardsight_usage);
   }, [status?.cardsight_usage]);
@@ -995,6 +1002,15 @@ export default function SportsLiveScanner({ status, onAddSuccess, showToast }) {
             <input type="checkbox" checked={standMode} onChange={(e) => toggleStandMode(e.target.checked)} />
             <span>{t('sports.standMode')}</span>
           </label>
+          <button
+            type="button"
+            className={`btn ${screenFlipped ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => toggleScreenFlip()}
+            title="Flip app & camera 180° (for upside-down phone stands)"
+            style={{ fontSize: '0.72rem', padding: '0.2rem 0.5rem', minHeight: 'unset', fontWeight: 700 }}
+          >
+            180°
+          </button>
           {cardsightUsage && (
             <span
               title={`CardSight API calls this month (${cardsightUsage.month})`}

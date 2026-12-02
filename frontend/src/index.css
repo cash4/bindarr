@@ -823,6 +823,12 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Upside-down 180° flip mode for inverted phone stands (keeps charging cable up) */
+html.bindarr-flip-180 body {
+  transform: rotate(180deg);
+  transform-origin: center center;
+}
+
 body {
   background-color: var(--bg-primary);
   background-image: var(--bg-gradient);

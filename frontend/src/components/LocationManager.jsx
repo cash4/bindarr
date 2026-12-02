@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useMemo, useRef, Suspense } from 'react';
+import { memo, useState, useEffect, useMemo, useRef, useCallback, Suspense } from 'react';
 import { DndContext, DragOverlay, MouseSensor, useSensor, useSensors, pointerWithin } from '@dnd-kit/core';
 import { X, Lock } from 'lucide-react';
 import { sortCardsByOrder } from '../utils/cardSort';

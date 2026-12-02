@@ -11,6 +11,7 @@ import { getPrintings, printingLabel } from '../utils/cardOptions';
 import { gameOptions } from '../utils/games';
 import { nextCamera } from '../utils/cameraPick';
 import { isDeviceMode } from '../apiBase';
+import { isScreenFlipped, toggleScreenFlip, SCREEN_FLIP_EVENT } from '../utils/flipScreen';
 import { useT } from '../utils/i18n';
 import { useCameraStream } from './scanner/useCameraStream';
 import { useScanPipeline } from './scanner/useScanPipeline';
@@ -88,6 +89,12 @@ function CameraScanner({ onAddSuccess, showToast }) {
   const [uploadReviewQueue, setUploadReviewQueue] = useState([]);
   const [approvingAllReview, setApprovingAllReview] = useState(false);
   const [indexStatus, setIndexStatus] = useState(null);
+  const [screenFlipped, setScreenFlippedState] = useState(() => isScreenFlipped());
+  useEffect(() => {
+    const onFlip = (e) => setScreenFlippedState(!!e.detail);
+    window.addEventListener(SCREEN_FLIP_EVENT, onFlip);
+    return () => window.removeEventListener(SCREEN_FLIP_EVENT, onFlip);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1777,6 +1784,16 @@ async function fileToScanDataUrl(file, maxSide = 1200) {
             >
               <Camera size={15} />
               <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>{t('scan.manualCapture')}</span>
+            </button>
+            <button
+              type="button"
+              className={`btn ${screenFlipped ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => toggleScreenFlip()}
+              title="Flip app & camera 180° (for upside-down phone stands)"
+              aria-label="Flip 180°"
+              style={{ flexShrink: 0, padding: '0 0.6rem', fontSize: '0.74rem', fontWeight: 700 }}
+            >
+              180°
             </button>
             <button
               type="button"
