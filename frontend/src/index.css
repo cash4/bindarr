@@ -829,6 +829,12 @@ html.bindarr-flip-180 body {
   transform-origin: center center;
 }
 
+/* Counter-rotate the live <video> preview so it stays right-side-up on screen
+   while the GUI is flipped 180° (captures & Remote stream are already upright). */
+html.bindarr-flip-180 .camera-video {
+  transform: rotate(180deg);
+}
+
 body {
   background-color: var(--bg-primary);
   background-image: var(--bg-gradient);
